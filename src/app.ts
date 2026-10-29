@@ -53,6 +53,11 @@ export const createApp = (): Application => {
   // Mount API routes under /api
   app.use('/api', apiRoutes);
 
+  // Silently handle socket.io pings from any background browser tabs or legacy clients
+  app.all('/socket.io*', (_req: Request, res: Response) => {
+    res.status(200).end();
+  });
+
   // 404 Not Found Handler
   app.use((req: Request, _res: Response, next: NextFunction) => {
     next(ApiError.notFound(`Cannot find ${req.method} ${req.originalUrl} on this server`));

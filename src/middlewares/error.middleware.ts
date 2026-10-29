@@ -38,9 +38,11 @@ export const errorHandler: ErrorRequestHandler = (
     message = err.message;
   }
 
-  // Log in development or if 500
-  if (env.NODE_ENV === 'development' || statusCode === 500) {
+  // Log server errors (500+) with full stack trace; log non-404 client errors as warnings
+  if (statusCode >= 500) {
     console.error(`[Error] [${statusCode}] ${message}`, err.stack || err);
+  } else if (env.NODE_ENV === 'development' && statusCode !== 404) {
+    console.warn(`[Warn] [${statusCode}] ${message}`);
   }
 
   res.status(statusCode).json({
