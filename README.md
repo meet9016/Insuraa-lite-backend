@@ -194,3 +194,6 @@ npm start
 4. **Input Sanitization & Validation**: Powered by Zod schemas on body, params, and query strings.
 5. **Security Headers**: Powered by Helmet to prevent clickjacking, MIME-sniffing, XSS, etc.
 6. **Graceful Shutdown**: Intercepts `SIGINT` / `SIGTERM` signals to cleanly close database connections and pending requests.
+
+<!-- import to postman link -->
+<!-- http://localhost:5000/api-docs.json -->
