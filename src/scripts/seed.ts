@@ -1,8 +1,6 @@
-import mongoose from 'express';
 import { connectDatabase, disconnectDatabase } from '../config/database.js';
 import { User } from '../modules/user/user.model.js';
 import { Customer } from '../modules/customer/customer.model.js';
-import { Policy } from '../modules/policy/policy.model.js';
 import { UserRole } from '../constants/roles.js';
 
 const seedDatabase = async () => {
@@ -10,14 +8,13 @@ const seedDatabase = async () => {
     console.log('🌱 Starting database seed for Insuraa Lite...');
     await connectDatabase();
 
-    // Clear existing data (optional / safe reset)
+    // Clear existing data
     console.log('Cleaning up existing records...');
-    await Policy.deleteMany({});
     await Customer.deleteMany({});
     await User.deleteMany({});
 
     // 1. Create Admin User
-    const admin = await User.create({
+    await User.create({
       name: 'Admin User',
       email: 'admin@insuraa.com',
       password: 'password123',
@@ -37,7 +34,7 @@ const seedDatabase = async () => {
     console.log('👤 Agent user created: agent@insuraa.com / password123');
 
     // 3. Create Sample Customers
-    const customer1 = await Customer.create({
+    await Customer.create({
       name: 'Aarav Patel',
       email: 'aarav.patel@example.com',
       phone: '+91 9823456789',
@@ -54,7 +51,7 @@ const seedDatabase = async () => {
       createdBy: agent._id,
     });
 
-    const customer2 = await Customer.create({
+    await Customer.create({
       name: 'Priya Mehta',
       email: 'priya.mehta@example.com',
       phone: '+91 9876501234',
@@ -71,7 +68,7 @@ const seedDatabase = async () => {
       createdBy: agent._id,
     });
 
-    const customer3 = await Customer.create({
+    await Customer.create({
       name: 'Vikram Singh',
       email: 'vikram.singh@example.com',
       phone: '+91 9123456780',
@@ -89,64 +86,6 @@ const seedDatabase = async () => {
     });
 
     console.log('👥 Sample customers created.');
-
-    // 4. Create Sample Policies
-    const now = new Date();
-    const oneYearLater = new Date();
-    oneYearLater.setFullYear(now.getFullYear() + 1);
-
-    const expiringSoonDate = new Date();
-    expiringSoonDate.setDate(now.getDate() + 14);
-
-    await Policy.create([
-      {
-        policyNumber: 'POL-HLT-2026-001',
-        customerId: customer1._id,
-        policyType: 'Health',
-        insurerName: 'Star Health Insurance',
-        planName: 'Family Health Optima',
-        premiumAmount: 24500,
-        coverageAmount: 1500000,
-        paymentFrequency: 'Yearly',
-        startDate: now,
-        endDate: oneYearLater,
-        status: 'Active',
-        notes: 'Includes cashless hospitalization at network hospitals.',
-        createdBy: agent._id,
-      },
-      {
-        policyNumber: 'POL-MOT-2026-002',
-        customerId: customer3._id,
-        policyType: 'Motor',
-        insurerName: 'HDFC ERGO',
-        planName: 'Comprehensive Private Car Policy',
-        premiumAmount: 18200,
-        coverageAmount: 850000,
-        paymentFrequency: 'Yearly',
-        startDate: new Date('2025-11-15'),
-        endDate: expiringSoonDate,
-        status: 'Expiring Soon',
-        notes: 'Zero depreciation cover included. Renewal notification sent.',
-        createdBy: agent._id,
-      },
-      {
-        policyNumber: 'POL-LIF-2026-003',
-        customerId: customer2._id,
-        policyType: 'Term Life',
-        insurerName: 'Tata AIA Life Insurance',
-        planName: 'Sampoorna Raksha Supreme',
-        premiumAmount: 32000,
-        coverageAmount: 10000000,
-        paymentFrequency: 'Yearly',
-        startDate: now,
-        endDate: oneYearLater,
-        status: 'Active',
-        notes: 'Accidental death benefit rider opted.',
-        createdBy: admin._id,
-      },
-    ]);
-
-    console.log('📑 Sample policies created.');
     console.log('✅ Seed completed successfully!');
   } catch (error) {
     console.error('❌ Error during seeding:', error);
@@ -157,4 +96,3 @@ const seedDatabase = async () => {
 };
 
 seedDatabase();
-

@@ -3,7 +3,9 @@ import cors from 'cors';
 import helmet from 'helmet';
 import cookieParser from 'cookie-parser';
 import morgan from 'morgan';
+import swaggerUi from 'swagger-ui-express';
 import { env } from './config/env.js';
+import { swaggerSpec } from './config/swagger.js';
 import { globalRateLimiter } from './middlewares/rateLimiter.js';
 import { errorHandler } from './middlewares/error.middleware.js';
 import { ApiError } from './utils/apiError.js';
@@ -15,6 +17,7 @@ export const createApp = (): Application => {
   // Security Middlewares
   app.use(
     helmet({
+      contentSecurityPolicy: false,
       crossOriginResourcePolicy: { policy: 'cross-origin' },
     })
   );
@@ -50,11 +53,18 @@ export const createApp = (): Application => {
     });
   });
 
+  // Swagger Documentation & OpenAPI Spec for Postman
+  app.get('/api-docs.json', (_req: Request, res: Response) => {
+    res.setHeader('Content-Type', 'application/json');
+    res.send(swaggerSpec);
+  });
+  app.use('/api-docs', swaggerUi.serve, swaggerUi.setup(swaggerSpec));
+
   // Mount API routes under /api
   app.use('/api', apiRoutes);
 
   // Silently handle socket.io pings from any background browser tabs or legacy clients
-  app.all('/socket.io*', (_req: Request, res: Response) => {
+  app.use('/socket.io', (_req: Request, res: Response) => {
     res.status(200).end();
   });
 
