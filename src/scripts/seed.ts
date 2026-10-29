@@ -1,6 +1,6 @@
 import { connectDatabase, disconnectDatabase } from '../config/database.js';
-import { User } from '../modules/user/user.model.js';
-import { Customer } from '../modules/customer/customer.model.js';
+import { User } from '../models/user.model.js';
+import { Customer } from '../models/customer.model.js';
 import { UserRole } from '../constants/roles.js';
 
 const seedDatabase = async () => {

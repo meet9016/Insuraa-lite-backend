@@ -1,12 +1,11 @@
 import { Router } from 'express';
-import { UserController } from './user.controller.js';
-import { authenticate, authorize } from '../../middlewares/auth.middleware.js';
-import { UserRole } from '../../constants/roles.js';
-import { asyncHandler } from '../../utils/asyncHandler.js';
+import { UserController } from '../controllers/user/user.controller.js';
+import { authenticate, authorize } from '../middlewares/auth.middleware.js';
+import { UserRole } from '../constants/roles.js';
+import { asyncHandler } from '../utils/asyncHandler.js';
 
 const router = Router();
 
-// User management endpoints protected with ADMIN role
 router.use(authenticate);
 router.use(authorize(UserRole.ADMIN));
 

@@ -1,5 +1,5 @@
-import { User, IUser } from './user.model.js';
-import { ApiError } from '../../utils/apiError.js';
+import { User, IUser } from '../models/user.model.js';
+import { ApiError } from '../utils/apiError.js';
 
 export class UserService {
   static async getAllUsers(options: {

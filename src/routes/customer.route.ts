@@ -1,9 +1,9 @@
 import { Router } from 'express';
-import { CustomerController } from './customer.controller.js';
-import { validate } from '../../middlewares/validate.middleware.js';
-import { authenticate } from '../../middlewares/auth.middleware.js';
-import { asyncHandler } from '../../utils/asyncHandler.js';
-import { createCustomerSchema, updateCustomerSchema } from './customer.validation.js';
+import { CustomerController } from '../controllers/customer/customer.controller.js';
+import { validate } from '../middlewares/validate.middleware.js';
+import { authenticate } from '../middlewares/auth.middleware.js';
+import { asyncHandler } from '../utils/asyncHandler.js';
+import { createCustomerSchema, updateCustomerSchema } from '../validations/customer.validation.js';
 
 const router = Router();
 

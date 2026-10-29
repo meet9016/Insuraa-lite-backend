@@ -1,17 +1,17 @@
-import { User, IUser } from '../user/user.model.js';
-import { ApiError } from '../../utils/apiError.js';
+import { User, IUser } from '../models/user.model.js';
+import { ApiError } from '../utils/apiError.js';
 import {
   generateAccessToken,
   generateRefreshToken,
   verifyRefreshToken,
   JwtUserPayload,
-} from '../../utils/jwt.js';
+} from '../utils/jwt.js';
 import {
   RegisterInput,
   LoginInput,
   UpdateProfileInput,
   ChangePasswordInput,
-} from './auth.validation.js';
+} from '../validations/auth.validation.js';
 
 export interface AuthTokens {
   accessToken: string;

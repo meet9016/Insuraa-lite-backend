@@ -1,7 +1,7 @@
 import { Types } from 'mongoose';
-import { Customer, ICustomer } from './customer.model.js';
-import { CreateCustomerInput, UpdateCustomerInput } from './customer.validation.js';
-import { ApiError } from '../../utils/apiError.js';
+import { Customer, ICustomer } from '../models/customer.model.js';
+import { CreateCustomerInput, UpdateCustomerInput } from '../validations/customer.validation.js';
+import { ApiError } from '../utils/apiError.js';
 
 export class CustomerService {
   static async createCustomer(input: CreateCustomerInput, userId: string): Promise<ICustomer> {

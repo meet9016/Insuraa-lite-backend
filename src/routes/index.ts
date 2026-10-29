@@ -1,7 +1,7 @@
 import { Router, Request, Response } from 'express';
-import { authRoutes } from '../modules/auth/auth.routes.js';
-import { userRoutes } from '../modules/user/user.routes.js';
-import { customerRoutes } from '../modules/customer/customer.routes.js';
+import { authRoutes } from './auth.route.js';
+import { userRoutes } from './user.route.js';
+import { customerRoutes } from './customer.route.js';
 import { ApiResponse } from '../utils/apiResponse.js';
 
 const router = Router();

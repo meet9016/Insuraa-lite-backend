@@ -1,6 +1,6 @@
 import { Schema, model, Document, Model } from 'mongoose';
 import bcrypt from 'bcryptjs';
-import { UserRole, UserRoleType } from '../../constants/roles.js';
+import { UserRole, UserRoleType } from '../constants/roles.js';
 
 export interface IUser extends Document {
   name: string;
@@ -69,7 +69,6 @@ const userSchema = new Schema<IUser>(
   }
 );
 
-// Pre-save hook to hash password in Mongoose 9 (async function without next)
 userSchema.pre('save', async function () {
   if (!this.isModified('password') || !this.password) {
     return;
@@ -78,10 +77,10 @@ userSchema.pre('save', async function () {
   this.password = await bcrypt.hash(this.password, salt);
 });
 
-// Compare password method
 userSchema.methods.comparePassword = async function (candidatePassword: string): Promise<boolean> {
   if (!this.password) return false;
   return bcrypt.compare(candidatePassword, this.password);
 };
 
 export const User: Model<IUser> = model<IUser>('User', userSchema);
+

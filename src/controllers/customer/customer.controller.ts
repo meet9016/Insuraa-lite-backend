@@ -1,5 +1,5 @@
 import { Request, Response } from 'express';
-import { CustomerService } from './customer.service.js';
+import { CustomerService } from '../../services/customer.service.js';
 import { ApiResponse } from '../../utils/apiResponse.js';
 import { ApiError } from '../../utils/apiError.js';
 
@@ -47,3 +47,4 @@ export class CustomerController {
     ApiResponse.success(res, 'Customer deleted successfully');
   };
 }
+

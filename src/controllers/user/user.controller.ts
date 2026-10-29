@@ -1,5 +1,5 @@
 import { Request, Response } from 'express';
-import { UserService } from './user.service.js';
+import { UserService } from '../../services/user.service.js';
 import { ApiResponse } from '../../utils/apiResponse.js';
 
 export class UserController {
@@ -42,3 +42,4 @@ export class UserController {
     ApiResponse.success(res, 'User deleted successfully');
   };
 }
+
