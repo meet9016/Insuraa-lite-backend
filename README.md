@@ -197,3 +197,7 @@ npm start
 
 <!-- import to postman link -->
 <!-- http://localhost:5000/api-docs.json -->
+
+## config -> env.ts file
+env.ts aapke .env file ka Gatekeeper (Guard) hai jo ensure karta hai ki backend start hone se pehle saari configurations 100% correct aur strongly-typed hain.
+
