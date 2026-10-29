@@ -95,6 +95,7 @@ export const swaggerSpec = {
     { name: 'Auth', description: 'Authentication, registration, profile & password management' },
     { name: 'Customers', description: 'Customer & lead management' },
     { name: 'Users', description: 'Administrator user management' },
+    { name: 'Super Admin', description: 'Super Admin platform-wide operations & controls' },
   ],
   paths: {
     '/health': {
@@ -308,6 +309,103 @@ export const swaggerSpec = {
         responses: {
           '200': { description: 'List of users' },
           '403': { description: 'Forbidden - Admin only' },
+        },
+      },
+    },
+    '/v1/super-admin/auth/login': {
+      post: {
+        tags: ['Super Admin'],
+        summary: 'Super Admin Login',
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: { $ref: '#/components/schemas/LoginRequest' },
+            },
+          },
+        },
+        responses: {
+          '200': { description: 'Login successful' },
+          '403': { description: 'Super Admin role required' },
+        },
+      },
+    },
+    '/v1/super-admin/auth/me': {
+      get: {
+        tags: ['Super Admin'],
+        summary: 'Get Super Admin Profile',
+        security: [{ bearerAuth: [] }],
+        responses: {
+          '200': { description: 'Super admin profile' },
+        },
+      },
+    },
+    '/v1/super-admin/dashboard/stats': {
+      get: {
+        tags: ['Super Admin'],
+        summary: 'Platform Statistics & Health',
+        security: [{ bearerAuth: [] }],
+        responses: {
+          '200': { description: 'Platform statistics' },
+        },
+      },
+    },
+    '/v1/super-admin/users': {
+      get: {
+        tags: ['Super Admin'],
+        summary: 'List All Platform Users (Super Admin)',
+        security: [{ bearerAuth: [] }],
+        parameters: [
+          { name: 'page', in: 'query', schema: { type: 'integer', default: 1 } },
+          { name: 'limit', in: 'query', schema: { type: 'integer', default: 10 } },
+          { name: 'search', in: 'query', schema: { type: 'string' } },
+          { name: 'role', in: 'query', schema: { type: 'string' } },
+          { name: 'isActive', in: 'query', schema: { type: 'boolean' } },
+        ],
+        responses: {
+          '200': { description: 'User list' },
+        },
+      },
+      post: {
+        tags: ['Super Admin'],
+        summary: 'Create Any User / Admin (Super Admin)',
+        security: [{ bearerAuth: [] }],
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: { $ref: '#/components/schemas/RegisterRequest' },
+            },
+          },
+        },
+        responses: {
+          '201': { description: 'User created successfully' },
+        },
+      },
+    },
+    '/v1/super-admin/customers': {
+      get: {
+        tags: ['Super Admin'],
+        summary: 'List All Customers Platform-wide',
+        security: [{ bearerAuth: [] }],
+        parameters: [
+          { name: 'page', in: 'query', schema: { type: 'integer', default: 1 } },
+          { name: 'limit', in: 'query', schema: { type: 'integer', default: 10 } },
+          { name: 'search', in: 'query', schema: { type: 'string' } },
+          { name: 'status', in: 'query', schema: { type: 'string' } },
+        ],
+        responses: {
+          '200': { description: 'Customers list' },
+        },
+      },
+    },
+    '/v1/super-admin/system/info': {
+      get: {
+        tags: ['Super Admin'],
+        summary: 'System & Database Health Info',
+        security: [{ bearerAuth: [] }],
+        responses: {
+          '200': { description: 'System health information' },
         },
       },
     },

@@ -2,6 +2,7 @@ import { Router, Request, Response } from 'express';
 import { authRoutes } from './auth.route.js';
 import { userRoutes } from './user.route.js';
 import { customerRoutes } from './customer.route.js';
+import { superAdminRoutes } from './super-admin/index.js';
 import { ApiResponse } from '../utils/apiResponse.js';
 
 const router = Router();
@@ -19,5 +20,6 @@ router.get('/health', (_req: Request, res: Response) => {
 router.use('/v1/auth', authRoutes);
 router.use('/v1/users', userRoutes);
 router.use('/v1/customers', customerRoutes);
+router.use('/v1/super-admin', superAdminRoutes);
 
 export default router;

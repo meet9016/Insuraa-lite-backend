@@ -7,6 +7,7 @@ const envSchema = z.object({
   PORT: z.string().default('5000').transform((val) => parseInt(val, 10)),
   NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
   CLIENT_URL: z.string().default('http://localhost:3000'),
+  SUPERADMIN_CLIENT_URL: z.string().default('http://localhost:3004'),
   MONGODB_URI: z.string().default('mongodb://localhost:27017/insuraa-lite'),
   JWT_SECRET: z.string().min(10, 'JWT_SECRET must be at least 10 characters').default('super-secret-jwt-key-change-in-production-min-32-chars-long'),
   JWT_EXPIRES_IN: z.string().default('7d'),

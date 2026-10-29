@@ -13,7 +13,17 @@ const seedDatabase = async () => {
     await Customer.deleteMany({});
     await User.deleteMany({});
 
-    // 1. Create Admin User
+    // 1. Create Super Admin User
+    await User.create({
+      name: 'Super Admin',
+      email: 'superadmin@insuraa.com',
+      password: 'password123',
+      role: UserRole.SUPER_ADMIN,
+      phone: '+91 9999900000',
+    });
+    console.log('👑 Super Admin user created: superadmin@insuraa.com / password123');
+
+    // 2. Create Admin User
     await User.create({
       name: 'Admin User',
       email: 'admin@insuraa.com',
@@ -23,7 +33,7 @@ const seedDatabase = async () => {
     });
     console.log('👤 Admin user created: admin@insuraa.com / password123');
 
-    // 2. Create Agent User
+    // 3. Create Agent User
     const agent = await User.create({
       name: 'Rahul Sharma',
       email: 'agent@insuraa.com',
