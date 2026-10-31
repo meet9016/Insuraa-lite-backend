@@ -2,65 +2,90 @@
 
 One Express + MongoDB API for both frontends:
 
-- `Insuraa-lite-frontend` — website + client panel (client admins and their staff)
-- `Insuraa-lite-superadmin` — super admin panel (platform owner)
+- `Insuraa-lite-frontend` — client app (each client's owner, admins and staff), port 3003
+- `Insuraa-lite-superadmin` — Super Admin panel (platform owner), port 3004
 
-All clients (tenants) share one database. Every tenant-owned record has a `tenantId`,
-and the backend filters by it automatically.
+**Data:** a **platform database** holds users, clients (tenants), memberships, sessions, plans,
+billing, registrations, the Atlas registry, provisioning jobs and audit logs. **Each client gets
+its own Atlas project, free M0 cluster and database** (`insuraa_<clientId>`), created by a 10-step
+provisioning worker. Older clients, and clients created while `PROVISIONING_MODE=off`, still use
+shared collections in the platform database (`LEGACY_SHARED`), filtered by `tenantId`.
+The browser never talks to a database.
+
+For how everything fits together (lifecycle, provisioning, deletion, the main flows), read
+**[HOW-IT-WORKS.md](HOW-IT-WORKS.md)**. Every environment variable is in `.env.example`.
 
 ## Quick start
 
 ```bash
 npm install
 cp .env.example .env        # set APP_ENV and PLATFORM_MONGODB_URI (replica set; database name ending in _dev)
-npm test                    # integration + end-to-end tests on a throwaway in-memory MongoDB
-npm run seed                # WARNING: wipes the database in PLATFORM_MONGODB_URI, then loads demo data
+npm test                    # all tests on throwaway in-memory MongoDB + a mock Atlas (never your .env database)
+npm run bootstrap           # indexes, first Super Admin (SUPERADMIN_EMAIL / SUPERADMIN_PASSWORD), default plans
 npm run dev                 # http://localhost:5000/api/health
 ```
 
-Demo logins (password `password123`):
+Optional demo data: `npm run seed` (**wipes** the database in `PLATFORM_MONGODB_URI` first). Demo
+logins (password `password123`):
 
 | Email | Lands in |
 | --- | --- |
-| superadmin@insuraa.com | Super admin panel (`/v1/platform/auth/login`) |
+| superadmin@insuraa.com | Super Admin panel |
 | owner1@insuraa.com | Client One (paid Pro plan) |
-| owner2@insuraa.com | Client Two (7-day trial) |
+| owner2@insuraa.com | Client Two (trial) |
 | staff@insuraa.com | Works for both clients → workspace picker |
+
+To try provisioning without real Atlas: `npm run dev:mock-atlas` and `PROVISIONING_MODE=mock`
+(see `.env.example`). `PROVISIONING_MODE=atlas` uses the real Atlas API and also needs
+`ATLAS_LIVE_PROVISIONING_APPROVED=true`; only free M0 clusters are ever created.
+
+## Client lifecycle (summary)
+
+`PROVISIONING → ACTIVE_TRIAL (7 days, starts when the workspace is READY) → TRIAL_EXPIRING →
+TRIAL_EXPIRED (whole company blocked, data kept 14 days) → CLEANUP_ELIGIBLE → DELETION_IN_PROGRESS → DELETED`,
+plus `ACTIVE_PAID`, `SUSPENDED` and `PROVISIONING_FAILED`.
+
+- Trial allowances: 50 policies and 50 AI credits, enforced on the backend. A policy counts when it is
+  created; deleting it gives nothing back.
+- Nothing is ever deleted automatically. Only a Super Admin can delete a `CLEANUP_ELIGIBLE` client that
+  never paid, by typing its name, and only while a background worker runs. The client record stays
+  as a `DELETED` tombstone.
+- Self-registration needs a verified email and an SMS code. One trial per email, mobile and GST number.
 
 ## Folder structure
 
 ```
 src/
-  app.ts, server.ts
-  config/              env (validated at startup), database
-  core/                shared plumbing, no business rules
-    http/              ApiError, ApiResponse, asyncHandler
-    auth/jwt.ts        token kinds: platform | tenant | select
-    context/           AsyncLocalStorage request context (tenantId)
-    db/                tenantScope.plugin.ts, withTransaction
-    middlewares/       authenticate, tenantContext, requireRole, validate, error, rateLimiter
-    validation/        shared Zod helpers (objectId, pagination)
+  app.ts, server.ts      Express app; server starts the lifecycle job and the provisioning worker (RUN_JOBS=true)
+  config/                env (validated at startup: env.schema.ts), database
+  core/                  shared plumbing, no business rules
+    http/                ApiError, ApiResponse, asyncHandler
+    auth/jwt.ts          token kinds: platform | tenant | select
+    context/             AsyncLocalStorage request context (tenantId, models)
+    db/                  tenant connections, tenant models, tenantScope plugin, withTransaction
+    middlewares/         authenticate, tenantContext (membership + lifecycle check), validate, error, rateLimiter, csrf
+    validation/          shared Zod helpers
   modules/
-    platform/          NOT tenant-scoped
-      users/           one per human; super admin user endpoints
-      tenants/         one per client; TenantService + super admin client endpoints
-      memberships/     user ↔ tenant + role (managed through tenant/team)
-      plans/           plan catalogue + super admin plan endpoints
-      billing/         subscriptions, payments, BillingService.activatePlan
-    auth/              login, registration (verified), select/switch tenant, refresh, me
-    tenant/            tenant-scoped data (plugin applied)
-      customers/
-      team/
-      billing/         read-only billing view for the client
-    super-admin/       /platform router, dashboard and system info
-  jobs/                hourly: trial expiry, past_due, expired
-  routes/index.ts      mounts /v1/auth, /v1/app/*, /v1/platform/*
-  scripts/             seed, generateModule (npm run make)
+    auth/                login, verified registration, select/switch tenant, refresh, invitations, password reset
+    platform/            platform database (not tenant-scoped)
+      users/ tenants/ memberships/ sessions/ invitations/ plans/ billing/
+      tenants/           lifecycle (tenantLifecycle*.ts), allowances, deletion, Super Admin client endpoints
+      registrations/     self-service registration + per-phone/email message limits
+      integrations/      SMS, GST and pincode providers (dev outbox / disabled until real ones exist)
+      atlas/             Atlas API client, registry, 10-step provisioning, cleanup
+      credentials/       encrypted database passwords and Atlas secrets
+      email/ audit/      email templates + outbox, audit log
+      workers/           worker heartbeat (is a background worker running?)
+    tenant/              each client's own data: customers, policies, claims, staff, team, billing view
+    super-admin/         /v1/platform router, dashboard and system info
+  jobs/                  lifecycle.job.ts (trials, retention, paid plans; every 5 min), provisioning.worker.ts
+  routes/index.ts        mounts /v1/auth, /v1/app/*, /v1/platform/*
+  scripts/               bootstrap, seed, migrations, audits (see Scripts)
 tests/
-  integration/         model-level tenant isolation, payment idempotency, background job
-  e2e/                 full HTTP flows against a real server
-docs/
-  mongodb-atlas-setup.md
+  unit/                  services with in-memory MongoDB and a mock Atlas
+  integration/           tenant isolation, background jobs
+  e2e/                   multiTenant.e2e.mjs and workflow.e2e.mts: the real server over HTTP
+  support/               mock Atlas server
 ```
 
 Each feature folder follows the same split: `*.routes.ts` (URLs + middleware only),
@@ -71,30 +96,36 @@ Each feature folder follows the same split: `*.routes.ts` (URLs + middleware onl
 
 | Prefix | Who | Guard |
 | --- | --- | --- |
-| `/api/v1/auth/*` | Everyone | public or tenant token |
-| `/api/v1/app/*` | Client admin + staff | tenant token + `tenantContext()` |
-| `/api/v1/platform/*` | Super admin | platform token |
+| `/api/v1/auth/*` | Everyone | public, or tenant token |
+| `/api/v1/app/*` | Client owner, admins, staff | tenant token + `tenantContext()` (membership, lifecycle access, `X-Tenant-Id` tab check) |
+| `/api/v1/platform/*` | Super Admin | platform token |
+| `/api/dev/outbox`, `/api/dev/sms` | Development only | not mounted in production |
 
 ## Rules for new code
 
-1. Tenant data model? Add `schema.plugin(tenantScopePlugin)` and put `tenantId` first in every index.
-   `npm run make policy` generates a ready module in `modules/tenant/policy/` and mounts it at `/api/v1/app/policys`.
+1. Tenant data model? Add it to `core/db/tenantModels.ts` (it then lives in each client's own database,
+   and in the shared collections for `LEGACY_SHARED` clients) and put `tenantId` first in every index.
 2. Never read `tenantId` from the request body, query or headers. It comes from the token via `tenantContext()`.
 3. Platform models (users, tenants, memberships, plans, billing) are not auto-filtered: pass `tenantId` explicitly.
-4. Plan limits: `TenantService.consumeQuota(tenantId, 'customers')` before creating, `releaseQuota` after deleting.
-5. Money in paise (integers). Dates in UTC.
+4. Limits: `TenantService.consumeQuota(tenantId, 'customers')` / `releaseQuota` for plan limits;
+   `EntitlementService.consume(tenantId, 'policies' | 'aiCredits')` for trial allowances.
+5. Lifecycle state changes only through `TenantLifecycleService.transition()`.
+6. Money in paise (integers). Dates in UTC.
 
-## Error codes the frontend should handle
+## Error codes the frontends handle
 
 | HTTP | code | Meaning |
 | --- | --- | --- |
 | 401 | `TOKEN_EXPIRED` | call `/auth/refresh` and retry |
-| 401 | `SESSION_REVOKED` | log out |
-| 402 | `SUBSCRIPTION_REQUIRED` | trial/plan ended → go to billing |
-| 403 | `TENANT_SUSPENDED` | client suspended by super admin |
-| 403 | `NOT_A_MEMBER` | user removed from this tenant |
-| 403 | `PLAN_LIMIT_REACHED` | upgrade needed |
-| 403 | `ROLE_REQUIRED` | role too low |
+| 401 | `SESSION_REVOKED` / `REFRESH_REUSED` | sign in again |
+| 402 | `TRIAL_EXPIRED` | the whole company is blocked (trial over) |
+| 403 | `ACCOUNT_SUSPENDED` / `ACCOUNT_CLOSED` | company suspended / deleted |
+| 503 | `WORKSPACE_PREPARING` / `WORKSPACE_PROVISIONING_FAILED` | own database not ready yet / failed |
+| 403 | `NOT_A_MEMBER` | user removed from this company |
+| 403 | `POLICY_QUOTA_EXCEEDED` / `AI_CREDITS_EXHAUSTED` / `ENTITLEMENTS_NOT_SET` | allowance used up / not set up yet |
+| 403 | `PLAN_LIMIT_REACHED` / `ROLE_REQUIRED` / `PERMISSION_REQUIRED` | limit or permission |
+| 409 / 428 | `TENANT_MISMATCH` / `TENANT_HEADER_REQUIRED` | the tab shows another company: reload |
+| 429 | `RATE_LIMITED` / `VERIFICATION_LIMIT` | too many requests / verification messages |
 
 ## Scripts
 
@@ -102,13 +133,20 @@ Each feature folder follows the same split: `*.routes.ts` (URLs + middleware onl
 | --- | --- |
 | `npm run dev` | Start with reload |
 | `npm run build && npm start` | Production build |
-| `npm run bootstrap` | Create indexes, the first super admin (`SUPERADMIN_EMAIL` / `SUPERADMIN_PASSWORD`) and default plans. Never deletes anything |
-| `npm run db:reset -- --confirm=<db name>` | **Drops the whole database.** Refused in production. Run `bootstrap` afterwards |
-| `npm run seed` | Reset DB with demo tenants |
-| `npm run make <name>` | Generate a tenant-scoped module |
-| `npm test` | Integration + end-to-end tests (own in-memory DB, never your .env database) |
-| `npm run test:integration` | Model-level isolation, payment idempotency, background job |
-| `npm run test:e2e` | 45 HTTP checks against a real server |
+| `npm run bootstrap` | Indexes, first Super Admin, default plans. Never deletes anything |
+| `npm run seed` | **Wipes** the database, then loads demo data |
+| `npm run db:reset -- --confirm=<db name>` | **Drops the whole database.** Refused in production |
+| `npm run dev:mock-atlas` | Local mock Atlas for `PROVISIONING_MODE=mock` |
+| `npm run tenants:migrate-lifecycle` | Stores lifecycle and allowances for older clients. Dry run by default; `-- --apply` writes (production also needs `--confirm-production`) |
+| `npm run tenants:migrate` | Copies a shared-database client's data into its own database after provisioning |
+| `npm run tenants:audit-shared` | Read-only: is any client or row still on the shared collections? |
+| `npm run credentials:rotate` | Re-encrypts stored credentials with a new key |
+| `npm run make <name>` | Generate a tenant module |
+| `npm test` | All suites below (5–10 minutes) |
+| `npm run test:unit` | Services, provisioning, lifecycle, registration, deletion, refresh, Atlas client guards |
+| `npm run test:integration` | Tenant isolation, background jobs |
+| `npm run test:e2e` | Login, roles, invitations, registration, two clients kept apart (HTTP) |
+| `npm run test:workflow` | The whole system over HTTP with a mock Atlas (scenarios A–G) |
 
 ## Configuration files
 
@@ -117,5 +155,6 @@ Each feature folder follows the same split: `*.routes.ts` (URLs + middleware onl
 | `package.json` | Dependencies and the scripts above |
 | `package-lock.json` | Exact dependency versions (managed by npm) |
 | `tsconfig.json` | TypeScript compiler settings; compiles `src/` to `dist/` |
-| `.env.example` | Every environment variable with safe placeholders |
-| `Insuraa-Lite.postman_collection.json` | Old Postman collection. **Out of date**: it lists the pre-multi-tenant endpoints and was generated from the removed Swagger spec |
+| `.env.example` | Every environment variable with safe placeholders (copy to `.env`; never commit `.env`) |
+| `HOW-IT-WORKS.md` | How the system works, for developers |
+| `Insuraa-Lite.postman_collection.json` | Old Postman collection. **Out of date**: it lists the pre-multi-tenant endpoints |
