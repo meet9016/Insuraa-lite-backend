@@ -88,10 +88,24 @@ export const swaggerSpec = {
           notes: { type: 'string', example: 'Interested in comprehensive insurance plans.' },
         },
       },
+      RegisterTenantRequest: {
+        type: 'object',
+        required: ['name', 'email', 'password', 'organizationName'],
+        properties: {
+          name: { type: 'string', example: 'Meet Jasani' },
+          email: { type: 'string', format: 'email', example: 'meet@company.com' },
+          password: { type: 'string', format: 'password', example: 'P@ssword123' },
+          organizationName: { type: 'string', example: 'Jasani Insurance Corp' },
+          phone: { type: 'string', example: '+91 9016000000' },
+          preferredRegion: { type: 'string', example: 'AP_SOUTH_1' },
+          preferredProvider: { type: 'string', example: 'AWS' },
+        },
+      },
     },
   },
   tags: [
     { name: 'Health', description: 'System health check' },
+    { name: 'Tenants', description: 'Dynamic MongoDB Atlas Tenant & Cluster Provisioning' },
     { name: 'Auth', description: 'Authentication, registration, profile & password management' },
     { name: 'Customers', description: 'Customer & lead management' },
     { name: 'Users', description: 'Administrator user management' },
@@ -406,6 +420,67 @@ export const swaggerSpec = {
         security: [{ bearerAuth: [] }],
         responses: {
           '200': { description: 'System health information' },
+        },
+      },
+    },
+    '/v1/tenants/register': {
+      post: {
+        tags: ['Tenants'],
+        summary: 'Register New Tenant & Auto-Provision Dedicated Cluster',
+        description: 'Registers tenant in Master DB and automatically provisions a separate MongoDB Atlas Project and Cluster.',
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: { $ref: '#/components/schemas/RegisterTenantRequest' },
+            },
+          },
+        },
+        responses: {
+          '201': { description: 'Tenant registered & provisioning initiated' },
+          '409': { description: 'Account already exists' },
+        },
+      },
+    },
+    '/v1/tenants/status/{tenantId}': {
+      get: {
+        tags: ['Tenants'],
+        summary: 'Check Tenant Provisioning Status & Progress',
+        parameters: [
+          { name: 'tenantId', in: 'path', required: true, schema: { type: 'string' } },
+        ],
+        responses: {
+          '200': { description: 'Tenant provisioning status & progress' },
+          '404': { description: 'Tenant not found' },
+        },
+      },
+    },
+    '/v1/tenants': {
+      get: {
+        tags: ['Tenants'],
+        summary: 'List All Tenants (Super Admin Only)',
+        security: [{ bearerAuth: [] }],
+        parameters: [
+          { name: 'page', in: 'query', schema: { type: 'integer', default: 1 } },
+          { name: 'limit', in: 'query', schema: { type: 'integer', default: 10 } },
+          { name: 'search', in: 'query', schema: { type: 'string' } },
+          { name: 'status', in: 'query', schema: { type: 'string' } },
+        ],
+        responses: {
+          '200': { description: 'Tenants list' },
+        },
+      },
+    },
+    '/v1/tenants/{tenantId}': {
+      delete: {
+        tags: ['Tenants'],
+        summary: 'Delete Tenant & Tear Down Atlas Project/Cluster (Super Admin Only)',
+        security: [{ bearerAuth: [] }],
+        parameters: [
+          { name: 'tenantId', in: 'path', required: true, schema: { type: 'string' } },
+        ],
+        responses: {
+          '200': { description: 'Tenant and Atlas resources deleted' },
         },
       },
     },

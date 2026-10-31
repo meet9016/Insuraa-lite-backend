@@ -14,12 +14,13 @@ export interface ICustomer extends Document {
   };
   status: 'Lead' | 'Active' | 'Inactive';
   notes?: string;
+  tenantId?: string;
   createdBy: Types.ObjectId;
   createdAt: Date;
   updatedAt: Date;
 }
 
-const customerSchema = new Schema<ICustomer>(
+export const customerSchema = new Schema<ICustomer>(
   {
     name: {
       type: String,
@@ -60,6 +61,11 @@ const customerSchema = new Schema<ICustomer>(
     notes: {
       type: String,
       trim: true,
+    },
+    tenantId: {
+      type: String,
+      trim: true,
+      index: true,
     },
     createdBy: {
       type: Schema.Types.ObjectId,

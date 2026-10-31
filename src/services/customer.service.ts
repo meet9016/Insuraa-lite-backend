@@ -1,16 +1,20 @@
-import { Types } from 'mongoose';
+import { Model, Types } from 'mongoose';
 import { Customer, ICustomer } from '../models/customer.model.js';
 import { CreateCustomerInput, UpdateCustomerInput } from '../validations/customer.validation.js';
 import { ApiError } from '../utils/apiError.js';
 
 export class CustomerService {
-  static async createCustomer(input: CreateCustomerInput, userId: string): Promise<ICustomer> {
-    const existing = await Customer.findOne({ email: input.email.toLowerCase() });
+  static async createCustomer(
+    input: CreateCustomerInput,
+    userId: string,
+    CustomerModel: Model<ICustomer> = Customer
+  ): Promise<ICustomer> {
+    const existing = await CustomerModel.findOne({ email: input.email.toLowerCase() });
     if (existing) {
       throw ApiError.conflict('Customer with this email already exists.');
     }
 
-    const customer = new Customer({
+    const customer = new CustomerModel({
       ...input,
       email: input.email.toLowerCase(),
       dateOfBirth: input.dateOfBirth ? new Date(input.dateOfBirth) : undefined,
@@ -20,12 +24,15 @@ export class CustomerService {
     return await customer.save();
   }
 
-  static async getCustomers(options: {
-    page?: number;
-    limit?: number;
-    search?: string;
-    status?: string;
-  }): Promise<{ customers: ICustomer[]; total: number; totalPages: number }> {
+  static async getCustomers(
+    options: {
+      page?: number;
+      limit?: number;
+      search?: string;
+      status?: string;
+    },
+    CustomerModel: Model<ICustomer> = Customer
+  ): Promise<{ customers: ICustomer[]; total: number; totalPages: number }> {
     const page = options.page && options.page > 0 ? options.page : 1;
     const limit = options.limit && options.limit > 0 ? options.limit : 10;
     const skip = (page - 1) * limit;
@@ -45,12 +52,12 @@ export class CustomerService {
     }
 
     const [customers, total] = await Promise.all([
-      Customer.find(query)
+      CustomerModel.find(query)
         .populate('createdBy', 'name email')
         .sort({ createdAt: -1 })
         .skip(skip)
         .limit(limit),
-      Customer.countDocuments(query),
+      CustomerModel.countDocuments(query),
     ]);
 
     return {
@@ -60,17 +67,24 @@ export class CustomerService {
     };
   }
 
-  static async getCustomerById(id: string): Promise<ICustomer> {
-    const customer = await Customer.findById(id).populate('createdBy', 'name email');
+  static async getCustomerById(
+    id: string,
+    CustomerModel: Model<ICustomer> = Customer
+  ): Promise<ICustomer> {
+    const customer = await CustomerModel.findById(id).populate('createdBy', 'name email');
     if (!customer) {
       throw ApiError.notFound('Customer not found');
     }
     return customer;
   }
 
-  static async updateCustomer(id: string, input: UpdateCustomerInput): Promise<ICustomer> {
+  static async updateCustomer(
+    id: string,
+    input: UpdateCustomerInput,
+    CustomerModel: Model<ICustomer> = Customer
+  ): Promise<ICustomer> {
     if (input.email) {
-      const existing = await Customer.findOne({
+      const existing = await CustomerModel.findOne({
         email: input.email.toLowerCase(),
         _id: { $ne: id },
       });
@@ -87,7 +101,7 @@ export class CustomerService {
       updatePayload.email = input.email.toLowerCase();
     }
 
-    const updated = await Customer.findByIdAndUpdate(
+    const updated = await CustomerModel.findByIdAndUpdate(
       id,
       { $set: updatePayload },
       { new: true, runValidators: true }
@@ -99,11 +113,13 @@ export class CustomerService {
     return updated;
   }
 
-  static async deleteCustomer(id: string): Promise<void> {
-    const customer = await Customer.findByIdAndDelete(id);
+  static async deleteCustomer(
+    id: string,
+    CustomerModel: Model<ICustomer> = Customer
+  ): Promise<void> {
+    const customer = await CustomerModel.findByIdAndDelete(id);
     if (!customer) {
       throw ApiError.notFound('Customer not found');
     }
   }
 }
-

@@ -15,6 +15,13 @@ const envSchema = z.object({
   JWT_REFRESH_EXPIRES_IN: z.string().default('30d'),
   RATE_LIMIT_WINDOW_MS: z.string().default('900000').transform((val) => parseInt(val, 10)),
   RATE_LIMIT_MAX_REQUESTS: z.string().default('100').transform((val) => parseInt(val, 10)),
+  ATLAS_ORG_ID: z.string().default('6ae465d5079a81234a089086'),
+  ATLAS_PUBLIC_KEY: z.string().default(''),
+  ATLAS_PRIVATE_KEY: z.string().default(''),
+  ATLAS_BACKING_PROVIDER: z.string().default('AWS'),
+  ATLAS_REGION: z.string().default('AP_SOUTH_1'),
+  ATLAS_INSTANCE_SIZE: z.string().default('M0'),
+  ENCRYPTION_SECRET: z.string().min(32).default('0b75961050a0c02d6e279dedf5ffeb4b8db18203eba317e1678c73dcde3d1eac'),
 });
 
 const parsedEnv = envSchema.safeParse(process.env);

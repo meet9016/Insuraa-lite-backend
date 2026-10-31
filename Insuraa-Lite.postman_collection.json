@@ -56,6 +56,143 @@
       ]
     },
     {
+      "name": "Tenants",
+      "description": "Dynamic MongoDB Atlas Tenant & Cluster Provisioning",
+      "item": [
+        {
+          "name": "Register New Tenant & Auto-Provision Dedicated Cluster",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/v1/tenants/register",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "v1",
+                "tenants",
+                "register"
+              ]
+            },
+            "description": "Registers tenant in Master DB and automatically provisions a separate MongoDB Atlas Project and Cluster.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Meet Jasani\",\n  \"email\": \"meet@company.com\",\n  \"password\": \"P@ssword123\",\n  \"organizationName\": \"Jasani Insurance Corp\",\n  \"phone\": \"+91 9016000000\",\n  \"preferredRegion\": \"AP_SOUTH_1\",\n  \"preferredProvider\": \"AWS\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Check Tenant Provisioning Status & Progress",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/v1/tenants/status/{tenantId}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "v1",
+                "tenants",
+                "status",
+                "{tenantId}"
+              ]
+            },
+            "description": "Check Tenant Provisioning Status & Progress"
+          }
+        },
+        {
+          "name": "List All Tenants (Super Admin Only)",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/v1/tenants",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "v1",
+                "tenants"
+              ],
+              "query": [
+                {
+                  "key": "page",
+                  "value": "1",
+                  "description": "",
+                  "disabled": true
+                },
+                {
+                  "key": "limit",
+                  "value": "10",
+                  "description": "",
+                  "disabled": true
+                },
+                {
+                  "key": "search",
+                  "value": "",
+                  "description": "",
+                  "disabled": true
+                },
+                {
+                  "key": "status",
+                  "value": "",
+                  "description": "",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "List All Tenants (Super Admin Only)"
+          }
+        },
+        {
+          "name": "Delete Tenant & Tear Down Atlas Project/Cluster (Super Admin Only)",
+          "request": {
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/v1/tenants/{tenantId}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "v1",
+                "tenants",
+                "{tenantId}"
+              ]
+            },
+            "description": "Delete Tenant & Tear Down Atlas Project/Cluster (Super Admin Only)"
+          }
+        }
+      ]
+    },
+    {
       "name": "Auth",
       "description": "Authentication, registration, profile & password management",
       "item": [
@@ -523,6 +660,260 @@
               ]
             },
             "description": "List All Users (Admin Only)"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Super Admin",
+      "description": "Super Admin platform-wide operations & controls",
+      "item": [
+        {
+          "name": "Super Admin Login",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/v1/super-admin/auth/login",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "v1",
+                "super-admin",
+                "auth",
+                "login"
+              ]
+            },
+            "description": "Super Admin Login",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"admin@insuraa.com\",\n  \"password\": \"password123\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Get Super Admin Profile",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/v1/super-admin/auth/me",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "v1",
+                "super-admin",
+                "auth",
+                "me"
+              ]
+            },
+            "description": "Get Super Admin Profile"
+          }
+        },
+        {
+          "name": "Platform Statistics & Health",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/v1/super-admin/dashboard/stats",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "v1",
+                "super-admin",
+                "dashboard",
+                "stats"
+              ]
+            },
+            "description": "Platform Statistics & Health"
+          }
+        },
+        {
+          "name": "List All Platform Users (Super Admin)",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/v1/super-admin/users",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "v1",
+                "super-admin",
+                "users"
+              ],
+              "query": [
+                {
+                  "key": "page",
+                  "value": "1",
+                  "description": "",
+                  "disabled": true
+                },
+                {
+                  "key": "limit",
+                  "value": "10",
+                  "description": "",
+                  "disabled": true
+                },
+                {
+                  "key": "search",
+                  "value": "",
+                  "description": "",
+                  "disabled": true
+                },
+                {
+                  "key": "role",
+                  "value": "",
+                  "description": "",
+                  "disabled": true
+                },
+                {
+                  "key": "isActive",
+                  "value": "",
+                  "description": "",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "List All Platform Users (Super Admin)"
+          }
+        },
+        {
+          "name": "Create Any User / Admin (Super Admin)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/v1/super-admin/users",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "v1",
+                "super-admin",
+                "users"
+              ]
+            },
+            "description": "Create Any User / Admin (Super Admin)",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"John Doe\",\n  \"email\": \"john@insuraa.com\",\n  \"password\": \"password123\",\n  \"phone\": \"+91 9876543210\",\n  \"role\": \"AGENT\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "List All Customers Platform-wide",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/v1/super-admin/customers",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "v1",
+                "super-admin",
+                "customers"
+              ],
+              "query": [
+                {
+                  "key": "page",
+                  "value": "1",
+                  "description": "",
+                  "disabled": true
+                },
+                {
+                  "key": "limit",
+                  "value": "10",
+                  "description": "",
+                  "disabled": true
+                },
+                {
+                  "key": "search",
+                  "value": "",
+                  "description": "",
+                  "disabled": true
+                },
+                {
+                  "key": "status",
+                  "value": "",
+                  "description": "",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "List All Customers Platform-wide"
+          }
+        },
+        {
+          "name": "System & Database Health Info",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/v1/super-admin/system/info",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "v1",
+                "super-admin",
+                "system",
+                "info"
+              ]
+            },
+            "description": "System & Database Health Info"
           }
         }
       ]

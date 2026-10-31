@@ -8,6 +8,7 @@ export interface IUser extends Document {
   password?: string;
   role: UserRoleType;
   phone?: string;
+  tenantId?: string;
   isActive: boolean;
   refreshToken?: string;
   createdAt: Date;
@@ -15,7 +16,7 @@ export interface IUser extends Document {
   comparePassword(candidatePassword: string): Promise<boolean>;
 }
 
-const userSchema = new Schema<IUser>(
+export const userSchema = new Schema<IUser>(
   {
     name: {
       type: String,
@@ -46,6 +47,11 @@ const userSchema = new Schema<IUser>(
     phone: {
       type: String,
       trim: true,
+    },
+    tenantId: {
+      type: String,
+      trim: true,
+      index: true,
     },
     isActive: {
       type: Boolean,

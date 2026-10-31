@@ -39,6 +39,7 @@ export class AuthService {
       userId: user._id.toString(),
       email: user.email,
       role: user.role,
+      tenantId: user.tenantId,
     };
 
     const accessToken = generateAccessToken(payload);
@@ -69,6 +70,7 @@ export class AuthService {
       userId: user._id.toString(),
       email: user.email,
       role: user.role,
+      tenantId: user.tenantId,
     };
 
     const accessToken = generateAccessToken(payload);
@@ -97,6 +99,7 @@ export class AuthService {
       userId: user._id.toString(),
       email: user.email,
       role: user.role,
+      tenantId: user.tenantId,
     };
 
     const newAccessToken = generateAccessToken(payload);

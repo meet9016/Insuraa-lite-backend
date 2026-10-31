@@ -28,5 +28,9 @@ export class ApiResponse<T = unknown> {
   static created<T>(res: Response, message = 'Resource created successfully', data?: T) {
     return res.status(201).json(new ApiResponse(true, message, data));
   }
+
+  static error<T>(res: Response, message = 'Error', statusCode = 400, data?: T) {
+    return res.status(statusCode).json(new ApiResponse(false, message, data));
+  }
 }
 

@@ -9,7 +9,11 @@ export class CustomerController {
       throw ApiError.unauthorized('User not authenticated');
     }
 
-    const customer = await CustomerService.createCustomer(req.body, req.user._id.toString());
+    const customer = await CustomerService.createCustomer(
+      req.body,
+      req.user._id.toString(),
+      req.tenantModels?.Customer
+    );
     ApiResponse.created(res, 'Customer created successfully', customer);
   };
 
@@ -19,7 +23,10 @@ export class CustomerController {
     const search = req.query.search as string;
     const status = req.query.status as string;
 
-    const result = await CustomerService.getCustomers({ page, limit, search, status });
+    const result = await CustomerService.getCustomers(
+      { page, limit, search, status },
+      req.tenantModels?.Customer
+    );
 
     ApiResponse.success(res, 'Customers retrieved successfully', result.customers, {
       page,
@@ -31,20 +38,23 @@ export class CustomerController {
 
   static getCustomerById = async (req: Request, res: Response): Promise<void> => {
     const id = String(req.params.id);
-    const customer = await CustomerService.getCustomerById(id);
+    const customer = await CustomerService.getCustomerById(id, req.tenantModels?.Customer);
     ApiResponse.success(res, 'Customer retrieved successfully', customer);
   };
 
   static updateCustomer = async (req: Request, res: Response): Promise<void> => {
     const id = String(req.params.id);
-    const customer = await CustomerService.updateCustomer(id, req.body);
+    const customer = await CustomerService.updateCustomer(
+      id,
+      req.body,
+      req.tenantModels?.Customer
+    );
     ApiResponse.success(res, 'Customer updated successfully', customer);
   };
 
   static deleteCustomer = async (req: Request, res: Response): Promise<void> => {
     const id = String(req.params.id);
-    await CustomerService.deleteCustomer(id);
+    await CustomerService.deleteCustomer(id, req.tenantModels?.Customer);
     ApiResponse.success(res, 'Customer deleted successfully');
   };
 }
-
