@@ -8,8 +8,19 @@
     "build": "rimraf dist && tsc",
     "start": "node dist/server.js",
     "seed": "tsx src/scripts/seed.ts",
-    "postman:export": "tsx src/scripts/exportPostman.ts",
-    "make": "tsx src/scripts/generateModule.ts"
+    "make": "tsx src/scripts/generateModule.ts",
+    "test:unit": "tsx --test tests/unit/*.test.ts",
+    "test:integration": "tsx --test tests/integration/*.test.ts",
+    "test:e2e": "node tests/e2e/multiTenant.e2e.mjs",
+    "test": "npm run test:unit && npm run test:integration && npm run test:e2e && npm run test:workflow",
+    "bootstrap": "tsx src/scripts/bootstrap.ts",
+    "db:reset": "tsx src/scripts/resetDatabase.ts",
+    "credentials:rotate": "tsx src/scripts/rotateCredentials.ts",
+    "tenants:migrate": "tsx src/scripts/migrateTenantData.ts",
+    "tenants:migrate-lifecycle": "tsx src/scripts/migrateLifecycle.ts",
+    "tenants:audit-shared": "tsx src/scripts/auditSharedDatabase.ts",
+    "dev:mock-atlas": "tsx tests/support/runMockAtlas.ts",
+    "test:workflow": "tsx tests/e2e/workflow.e2e.mts"
   },
   "repository": {
     "type": "git",
@@ -33,7 +44,6 @@
     "jsonwebtoken": "^9.0.3",
     "mongoose": "^9.11.4",
     "morgan": "^1.12.1",
-    "swagger-ui-express": "^5.0.1",
     "zod": "^4.6.7"
   },
   "devDependencies": {
@@ -44,7 +54,7 @@
     "@types/jsonwebtoken": "^9.0.10",
     "@types/morgan": "^1.9.10",
     "@types/node": "^26.6.6",
-    "@types/swagger-ui-express": "^4.1.8",
+    "mongodb-memory-server": "^10.1.4",
     "rimraf": "^6.1.3",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2"

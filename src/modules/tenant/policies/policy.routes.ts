@@ -1,0 +1,21 @@
+/**
+ * Routes for policies, mounted at /api/v1/app/policies behind tenantContext.
+ * policies.read / create / update / delete permissions of the current membership.
+ */
+import { Router } from 'express';
+import { asyncHandler } from '../../../core/http/asyncHandler.js';
+import { validate } from '../../../core/middlewares/validate.middleware.js';
+import { requirePermission } from '../../../core/middlewares/tenantContext.middleware.js';
+import { PolicyController } from './policy.controller.js';
+import { createPolicySchema, updatePolicySchema, policyStatusSchema, listPoliciesQuerySchema } from './policy.validation.js';
+
+const router = Router();
+
+router.get('/', requirePermission('policies.read'), validate({ query: listPoliciesQuerySchema }), asyncHandler(PolicyController.list));
+router.get('/:id', requirePermission('policies.read'), asyncHandler(PolicyController.get));
+router.post('/', requirePermission('policies.create'), validate({ body: createPolicySchema }), asyncHandler(PolicyController.create));
+router.patch('/:id', requirePermission('policies.update'), validate({ body: updatePolicySchema }), asyncHandler(PolicyController.update));
+router.post('/:id/status', requirePermission('policies.update'), validate({ body: policyStatusSchema }), asyncHandler(PolicyController.changeStatus));
+router.delete('/:id', requirePermission('policies.delete'), asyncHandler(PolicyController.remove));
+
+export const policyRoutes = router;

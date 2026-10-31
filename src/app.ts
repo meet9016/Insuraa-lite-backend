@@ -1,15 +1,21 @@
+/**
+ * Builds the Express application (no network listening here; see server.ts).
+ *
+ * Order: security headers → CORS for the two frontends → rate limit → body/cookie parsers
+ * → request log → /api routes (routes/index.ts) → 404 → central error handler.
+ * Exported as createApp() so tests and the server can create the same app.
+ */
 import express, { Application, Request, Response, NextFunction } from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
 import cookieParser from 'cookie-parser';
 import morgan from 'morgan';
-import swaggerUi from 'swagger-ui-express';
 import { env } from './config/env.js';
-import { swaggerSpec } from './config/swagger.js';
-import { globalRateLimiter } from './middlewares/rateLimiter.js';
-import { errorHandler } from './middlewares/error.middleware.js';
-import { ApiError } from './utils/apiError.js';
+import { globalRateLimiter } from './core/middlewares/rateLimiter.js';
+import { errorHandler } from './core/middlewares/error.middleware.js';
+import { ApiError } from './core/http/apiError.js';
 import apiRoutes from './routes/index.js';
+import { allowedOrigins } from './core/http/origins.js';
 
 export const createApp = (): Application => {
   const app = express();
@@ -21,21 +27,16 @@ export const createApp = (): Application => {
       crossOriginResourcePolicy: { policy: 'cross-origin' },
     })
   );
+  // Real client IPs for rate limiting behind TRUST_PROXY_HOPS reverse proxies (0 = none).
+  app.set('trust proxy', env.TRUST_PROXY_HOPS);
+
   app.use(
     cors({
-      origin: [
-        env.CLIENT_URL,
-        env.SUPERADMIN_CLIENT_URL,
-        'http://localhost:3000',
-        'http://127.0.0.1:3000',
-        'http://localhost:3003',
-        'http://127.0.0.1:3003',
-        'http://localhost:3004',
-        'http://127.0.0.1:3004',
-      ],
+      // Local dev ports are only allowed outside production (core/http/origins.ts).
+      origin: allowedOrigins(),
       credentials: true,
       methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-      allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With'],
+      allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'X-Tenant-Id', 'X-CSRF-Protection'],
     })
   );
 
@@ -61,13 +62,6 @@ export const createApp = (): Application => {
       docs: '/api/health',
     });
   });
-
-  // Swagger Documentation & OpenAPI Spec for Postman
-  app.get('/api-docs.json', (_req: Request, res: Response) => {
-    res.setHeader('Content-Type', 'application/json');
-    res.send(swaggerSpec);
-  });
-  app.use('/api-docs', swaggerUi.serve, swaggerUi.setup(swaggerSpec));
 
   // Mount API routes under /api
   app.use('/api', apiRoutes);

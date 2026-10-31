@@ -1,0 +1,348 @@
+/**
+ * Pure environment validation: parseEnv(source) checks a plain object of variables and
+ * returns either the typed config or a list of problems. It has no side effects (no dotenv,
+ * no process.exit), so tests can call it directly; config/env.ts runs it on process.env.
+ *
+ * Rules beyond the field formats:
+ * - empty or whitespace-only values count as missing
+ * - APP_ENV must equal NODE_ENV; it is required when NODE_ENV=production
+ * - PLATFORM_MONGODB_URI is required and its database name must match APP_ENV
+ *   (production: insuraa_platform, development: *_dev, test: *_test); MONGODB_URI is not read
+ * - Atlas service-account variables are all-or-nothing; production needs them, the
+ *   encryption key and ATLAS_TENANT_ACCESS_CIDRS
+ * - ATLAS_TENANT_ACCESS_CIDRS accepts single IPv4 addresses as /32 only (never 0.0.0.0/0)
+ * - CREDENTIAL_ENCRYPTION_KEY must be base64 for exactly 32 bytes; during a key rotation,
+ *   CREDENTIAL_ENCRYPTION_KEY_PREVIOUS (+ _PREVIOUS_VERSION) holds the old key, both or neither
+ *
+ * Problem messages name the variable and the rule only. They never contain a value.
+ */
+import { z } from 'zod';
+
+export const APP_ENVS = ['development', 'production', 'test'] as const;
+export type AppEnv = (typeof APP_ENVS)[number];
+
+/** Built-in development JWT secrets; refused in production. */
+export const DEV_JWT_SECRET = 'dev-only-access-secret-change-me-in-production-32+';
+export const DEV_JWT_REFRESH_SECRET = 'dev-only-refresh-secret-change-me-in-production-32';
+
+export const DEFAULT_ATLAS_API_BASE_URL = 'https://cloud.mongodb.com/api/atlas/v2';
+
+export const PROVISIONING_MODES = ['off', 'mock', 'atlas'] as const;
+export type ProvisioningMode = (typeof PROVISIONING_MODES)[number];
+
+/** Seconds in a duration such as 900, 15m, 12h or 30d. */
+export const durationSeconds = (value: string): number => {
+  const match = value.match(/^(\d+)([smhd]?)$/);
+  if (!match) return NaN;
+  const unit = { '': 1, s: 1, m: 60, h: 3600, d: 86400 }[match[2] as '' | 's' | 'm' | 'h' | 'd'];
+  return Number(match[1]) * unit;
+};
+
+/** The production platform database name. Other environments must use a suffixed name. */
+export const PRODUCTION_PLATFORM_DB = 'insuraa_platform';
+
+/**
+ * Atlas organizations the app must never provision into. This is the pre-existing personal
+ * organization that also holds the Banquet and insuraa-dev projects. An ID, not a secret.
+ */
+export const PROTECTED_ATLAS_ORG_IDS: readonly string[] = ['674da5d37f7ee3091023127d'];
+
+const int = (fallback: string, max = Number.MAX_SAFE_INTEGER) =>
+  z
+    .string()
+    .default(fallback)
+    .refine((val) => /^\d+$/.test(val), { message: 'must be a whole number' })
+    .transform((val) => parseInt(val, 10))
+    .pipe(z.number().int().nonnegative().max(max, { message: `must be at most ${max}` }));
+
+const envSchema = z.object({
+  // Environment
+  APP_ENV: z.enum(APP_ENVS, { message: `must be one of: ${APP_ENVS.join(', ')}` }).optional(),
+  NODE_ENV: z.enum(APP_ENVS, { message: `must be one of: ${APP_ENVS.join(', ')}` }).default('development'),
+  // Server
+  PORT: int('5000', 65535),
+  // Frontends allowed by CORS
+  CLIENT_URL: z.string().url({ message: 'must be a URL' }).default('http://localhost:3000'),
+  SUPERADMIN_CLIENT_URL: z.string().url({ message: 'must be a URL' }).default('http://localhost:3004'),
+  // Platform database (checked in superRefine)
+  PLATFORM_MONGODB_URI: z.string().optional(),
+  // Atlas Administration API
+  ATLAS_API_BASE_URL: z.string().default(DEFAULT_ATLAS_API_BASE_URL),
+  ATLAS_ORG_ID: z.string().regex(/^[0-9a-f]{24}$/, { message: 'must be a 24-character hexadecimal Atlas organization ID' }).optional(),
+  ATLAS_SERVICE_ACCOUNT_CLIENT_ID: z
+    .string()
+    .regex(/^mdb_sa_id_\S+$/, { message: 'must be an Atlas service-account client ID (starts with mdb_sa_id_)' })
+    .optional(),
+  ATLAS_SERVICE_ACCOUNT_CLIENT_SECRET: z
+    .string()
+    .regex(/^\S{16,}$/, { message: 'must be at least 16 characters with no spaces' })
+    .optional(),
+  ATLAS_TENANT_ACCESS_CIDRS: z.string().optional(),
+  // Credential encryption
+  CREDENTIAL_ENCRYPTION_KEY: z.string().optional(),
+  CREDENTIAL_ENCRYPTION_KEY_VERSION: int('1').pipe(z.number().min(1, { message: 'must be 1 or more' })),
+  // Only during a key rotation: the key (and its version) that older records were encrypted with.
+  CREDENTIAL_ENCRYPTION_KEY_PREVIOUS: z.string().optional(),
+  CREDENTIAL_ENCRYPTION_KEY_PREVIOUS_VERSION: z
+    .string()
+    .regex(/^\d+$/, { message: 'must be a whole number' })
+    .transform((val) => parseInt(val, 10))
+    .pipe(z.number().int().min(1, { message: 'must be 1 or more' }))
+    .optional(),
+  // Auth
+  JWT_SECRET: z.string().min(32, { message: 'must be at least 32 characters' }).default(DEV_JWT_SECRET),
+  // Access-token lifetime (e.g. 15m). Production allows at most 15 minutes.
+  JWT_EXPIRES_IN: z.string().regex(/^\d+[smhd]?$/, { message: 'must look like 900, 15m, 1h or 7d' }).default('15m'),
+  JWT_REFRESH_SECRET: z.string().min(32, { message: 'must be at least 32 characters' }).default(DEV_JWT_REFRESH_SECRET),
+  // Device session lifetime (the refresh cookie), e.g. 30d.
+  JWT_REFRESH_EXPIRES_IN: z.string().regex(/^\d+[smhd]?$/, { message: 'must look like 3600, 12h or 30d' }).default('30d'),
+  // Rate limiting and proxies
+  RATE_LIMIT_WINDOW_MS: int('900000'),
+  RATE_LIMIT_MAX_REQUESTS: int('1000'),
+  AUTH_RATE_LIMIT_MAX_REQUESTS: int('20'),
+  // Registration abuse limits. Per IP: registrations started per hour. Per mobile number and per
+  // email address (whatever the IP): verification messages (SMS codes / confirmation emails) per
+  // hour and per day, across all registrations.
+  REGISTRATION_START_LIMIT_PER_HOUR: int('10'),
+  REGISTRATION_MESSAGES_PER_HOUR: int('5'),
+  REGISTRATION_MESSAGES_PER_DAY: int('10'),
+  TRUST_PROXY_HOPS: int('0', 10),
+  // Free trial
+  TRIAL_DAYS: int('7'),
+  TRIAL_MAX_USERS: int('3'),
+  TRIAL_MAX_CUSTOMERS: int('100'),
+  // Trial allowances (backend-enforced). A policy counts when created; deleting it gives nothing back.
+  TRIAL_POLICY_QUOTA: int('50'),
+  TRIAL_AI_CREDITS: int('50'),
+  // After a trial ends the company is blocked but its data is kept this many days; then the client
+  // becomes CLEANUP_ELIGIBLE. Nothing is ever deleted without a Super Admin's confirmation.
+  TRIAL_RETENTION_DAYS: int('14', 3650).pipe(z.number().min(1, { message: 'must be at least 1' })),
+  // "Trial ends soon" state and email this many days before the end.
+  TRIAL_EXPIRING_DAYS: int('2', 30),
+  // How often the lifecycle job checks trials and retention periods.
+  LIFECYCLE_JOB_INTERVAL_MS: int('300000').pipe(z.number().min(1000, { message: 'must be at least 1000' })),
+  // Shown to blocked companies (e.g. "support@insuraa.com or +91 ..."). Optional.
+  SUPPORT_CONTACT: z.string().trim().min(3).max(200).optional(),
+  // Registration verification providers. Development defaults: outbox (SMS readable at
+  // /api/dev/outbox) and dev-accept (format + checksum only). Production defaults: disabled, and
+  // outbox/dev-accept are refused there. Registration stays unavailable until real ones exist.
+  SMS_PROVIDER: z.enum(['outbox', 'disabled'], { message: 'must be outbox or disabled (no real SMS provider is connected yet)' }).optional(),
+  GST_VERIFICATION_PROVIDER: z.enum(['dev-accept', 'disabled'], { message: 'must be dev-accept or disabled (no real GST provider is connected yet)' }).optional(),
+  // Pincode lookup: India Post's public API (no key) or disabled (format check only).
+  PINCODE_PROVIDER: z.enum(['india-post', 'disabled'], { message: 'must be india-post or disabled' }).default('india-post'),
+  PINCODE_API_URL: z.string().url().default('https://api.postalpincode.in/pincode'),
+  // Background jobs (turn off on all but one instance if you run several)
+  RUN_JOBS: z.enum(['true', 'false'], { message: 'must be true or false' }).default('true').transform((val) => val === 'true'),
+  // Tenant provisioning: off (new clients use the shared legacy database), mock (a local mock
+  // Atlas API on localhost; never in production) or atlas (the real Atlas API; needs approval).
+  PROVISIONING_MODE: z.enum(PROVISIONING_MODES, { message: `must be one of: ${PROVISIONING_MODES.join(', ')}` }).default('off'),
+  // Must be exactly "true" before PROVISIONING_MODE=atlas may call the real Atlas API.
+  ATLAS_LIVE_PROVISIONING_APPROVED: z.enum(['true', 'false'], { message: 'must be true or false' }).default('false').transform((v) => v === 'true'),
+  PROVISIONING_REGION: z.string().regex(/^[A-Z][A-Z0-9_]{1,40}$/, { message: 'must be an Atlas region such as AP_SOUTH_1' }).default('AP_SOUTH_1'),
+  PROVISIONING_WORKER_INTERVAL_MS: int('5000').pipe(z.number().min(200, { message: 'must be at least 200' })),
+  PROVISIONING_RETRY_BASE_MS: int('10000').pipe(z.number().min(50, { message: 'must be at least 50' })),
+  PROVISIONING_CAPACITY_RETRY_MS: int('1800000').pipe(z.number().min(100, { message: 'must be at least 100' })),
+  // Per-request timeout for Atlas API calls.
+  ATLAS_HTTP_TIMEOUT_MS: int('20000').pipe(z.number().min(500, { message: 'must be at least 500' }).max(120000, { message: 'must be at most 120000' })),
+  // Window in which a just-rotated refresh token is still accepted (parallel tabs). 0-60000 ms.
+  SESSION_ROTATION_GRACE_MS: int('30000', 60000),
+  // X-Tenant-Id tab binding: require (mismatch or missing header refused) or warn (missing header
+  // allowed and logged; a mismatch is always refused). warn is a temporary rollout setting only.
+  TENANT_HEADER_MODE: z.enum(['require', 'warn'], { message: 'must be require or warn' }).default('require'),
+  // Email: outbox (kept in memory, readable in development via /api/dev/outbox) or disabled.
+  EMAIL_TRANSPORT: z.enum(['outbox', 'disabled'], { message: 'must be outbox or disabled (no real provider is configured yet)' }).default('outbox'),
+  EMAIL_FROM: z.string().min(3).max(200).default('Insuraa <no-reply@insuraa.local>'),
+});
+
+type RawEnv = z.infer<typeof envSchema>;
+
+export type Env = Omit<RawEnv, 'APP_ENV' | 'PLATFORM_MONGODB_URI' | 'ATLAS_TENANT_ACCESS_CIDRS' | 'SMS_PROVIDER' | 'GST_VERIFICATION_PROVIDER'> & {
+  APP_ENV: AppEnv;
+  PLATFORM_MONGODB_URI: string;
+  /** Database name taken from PLATFORM_MONGODB_URI, already checked against APP_ENV. */
+  PLATFORM_DB_NAME: string;
+  /** Normalized list of a.b.c.d/32 entries; empty when not set. */
+  ATLAS_TENANT_ACCESS_CIDRS: string[];
+  SMS_PROVIDER: 'outbox' | 'disabled';
+  GST_VERIFICATION_PROVIDER: 'dev-accept' | 'disabled';
+};
+
+export type ParseEnvResult = { ok: true; env: Env; warnings: string[] } | { ok: false; problems: string[] };
+
+/** Splits a MongoDB URI into host list and database name without exposing credentials. */
+export const parseMongoUri = (uri: string): { hosts: string[]; dbName: string } | null => {
+  const match = uri.match(/^mongodb(?:\+srv)?:\/\/(?:[^@/]*@)?([^/?]+)(?:\/([^?]*))?/);
+  if (!match) return null;
+  return { hosts: match[1].split(',').map((h) => h.replace(/:\d+$/, '').toLowerCase()), dbName: decodeURIComponent(match[2] ?? '') };
+};
+
+const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
+
+/** Checks one access-list entry. Returns an error message, or null when it is a valid /32. */
+export const checkCidr = (entry: string): string | null => {
+  if (entry === '0.0.0.0/0') return 'must never contain 0.0.0.0/0 (open to the whole internet)';
+  const match = entry.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\/(\d{1,2})$/);
+  if (!match) return 'entries must look like 203.0.113.10/32 (IPv4 with /32)';
+  const octets = match.slice(1, 5).map(Number);
+  if (octets.some((o) => o > 255)) return 'contains an invalid IPv4 address';
+  if (Number(match[5]) !== 32) return 'entries must be single addresses (/32); wider ranges are not allowed';
+  if (octets.every((o) => o === 0)) return 'must not contain 0.0.0.0';
+  return null;
+};
+
+/** True when the value is standard base64 that decodes to exactly 32 bytes. */
+export const isBase64Key32 = (value: string): boolean => {
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(value)) return false;
+  const bytes = Buffer.from(value, 'base64');
+  return bytes.length === 32 && bytes.toString('base64') === value;
+};
+
+/** Empty or whitespace-only strings are treated as missing. */
+const dropBlank = (source: Record<string, string | undefined>): Record<string, string | undefined> =>
+  Object.fromEntries(Object.entries(source).map(([key, value]) => [key, value === undefined || value.trim() === '' ? undefined : value]));
+
+export const parseEnv = (source: Record<string, string | undefined>): ParseEnvResult => {
+  const input = dropBlank(source);
+  const parsed = envSchema.safeParse(input);
+  if (!parsed.success) {
+    // Only the variable name and the rule; zod's input value is never printed.
+    return { ok: false, problems: parsed.error.issues.map((i) => `${i.path.join('.') || '(root)'}: ${i.message}`) };
+  }
+
+  const data = parsed.data;
+  const problems: string[] = [];
+  const warnings: string[] = [];
+  const add = (name: string, message: string) => problems.push(`${name}: ${message}`);
+
+  // ---- APP_ENV / NODE_ENV ----
+  if (!data.APP_ENV && data.NODE_ENV === 'production') add('APP_ENV', 'is required when NODE_ENV=production');
+  if (data.APP_ENV && data.APP_ENV !== data.NODE_ENV) add('APP_ENV', 'must equal NODE_ENV (development, production or test)');
+  const appEnv: AppEnv = data.APP_ENV ?? data.NODE_ENV;
+
+  // ---- Platform database ----
+  let dbName = '';
+  if (!data.PLATFORM_MONGODB_URI) {
+    add('PLATFORM_MONGODB_URI', input.MONGODB_URI ? 'is required (MONGODB_URI is no longer read; set PLATFORM_MONGODB_URI instead)' : 'is required');
+  } else {
+    const uri = parseMongoUri(data.PLATFORM_MONGODB_URI);
+    if (!uri) {
+      add('PLATFORM_MONGODB_URI', 'must start with mongodb:// or mongodb+srv://');
+    } else {
+      dbName = uri.dbName;
+      if (!dbName) add('PLATFORM_MONGODB_URI', 'must include the database name in the path (for example .../insuraa_platform_dev)');
+      else if (!/^[A-Za-z0-9_-]{1,38}$/.test(dbName)) add('PLATFORM_MONGODB_URI', 'database name may only use letters, digits, _ and - (max 38)');
+      else if (appEnv === 'production' && dbName !== PRODUCTION_PLATFORM_DB) add('PLATFORM_MONGODB_URI', `database must be ${PRODUCTION_PLATFORM_DB} when APP_ENV=production`);
+      else if (appEnv === 'development' && !dbName.endsWith('_dev')) add('PLATFORM_MONGODB_URI', 'database name must end with _dev when APP_ENV=development');
+      else if (appEnv === 'test' && !dbName.endsWith('_test')) add('PLATFORM_MONGODB_URI', 'database name must end with _test when APP_ENV=test');
+      if (appEnv === 'production' && uri.hosts.some((h) => LOCAL_HOSTS.has(h))) add('PLATFORM_MONGODB_URI', 'must not point to localhost when APP_ENV=production');
+    }
+  }
+  if (input.MONGODB_URI && data.PLATFORM_MONGODB_URI) warnings.push('MONGODB_URI is set but no longer read; the platform database comes from PLATFORM_MONGODB_URI.');
+
+  // ---- Atlas Administration API ----
+  // mock mode talks to a local mock Atlas server only; every other mode to the real Atlas host.
+  try {
+    const url = new URL(data.ATLAS_API_BASE_URL);
+    if (data.PROVISIONING_MODE === 'mock') {
+      if (!LOCAL_HOSTS.has(url.hostname)) add('ATLAS_API_BASE_URL', 'must point to localhost when PROVISIONING_MODE=mock');
+    } else if (url.protocol !== 'https:' || url.hostname !== 'cloud.mongodb.com') {
+      add('ATLAS_API_BASE_URL', 'must be an https URL on cloud.mongodb.com');
+    }
+  } catch {
+    add('ATLAS_API_BASE_URL', 'must be a URL');
+  }
+
+  const atlasNames = ['ATLAS_ORG_ID', 'ATLAS_SERVICE_ACCOUNT_CLIENT_ID', 'ATLAS_SERVICE_ACCOUNT_CLIENT_SECRET'] as const;
+  const atlasSet = atlasNames.filter((name) => data[name] !== undefined);
+  if (atlasSet.length > 0 && atlasSet.length < atlasNames.length) {
+    for (const name of atlasNames) if (data[name] === undefined) add(name, 'is required when any Atlas service-account variable is set');
+  }
+  if (data.ATLAS_ORG_ID && PROTECTED_ATLAS_ORG_IDS.includes(data.ATLAS_ORG_ID)) {
+    add('ATLAS_ORG_ID', 'points to a protected organization that must not be used for provisioning');
+  }
+
+  // ---- Network access for tenant clusters ----
+  const cidrs: string[] = [];
+  if (data.ATLAS_TENANT_ACCESS_CIDRS !== undefined) {
+    const entries = data.ATLAS_TENANT_ACCESS_CIDRS.split(',').map((e) => e.trim()).filter(Boolean);
+    if (entries.length === 0) add('ATLAS_TENANT_ACCESS_CIDRS', 'must list at least one a.b.c.d/32 entry when set');
+    const messages = new Set<string>();
+    for (const entry of entries) {
+      const error = checkCidr(entry);
+      if (error) messages.add(error);
+      else if (!cidrs.includes(entry)) cidrs.push(entry);
+    }
+    for (const message of messages) add('ATLAS_TENANT_ACCESS_CIDRS', message);
+  }
+
+  // ---- Credential encryption ----
+  if (data.CREDENTIAL_ENCRYPTION_KEY !== undefined && !isBase64Key32(data.CREDENTIAL_ENCRYPTION_KEY)) {
+    add('CREDENTIAL_ENCRYPTION_KEY', 'must be base64 that decodes to exactly 32 bytes (44 characters)');
+  }
+  const previousKey = data.CREDENTIAL_ENCRYPTION_KEY_PREVIOUS;
+  const previousVersion = data.CREDENTIAL_ENCRYPTION_KEY_PREVIOUS_VERSION;
+  if (previousKey !== undefined || previousVersion !== undefined) {
+    if (previousKey === undefined) add('CREDENTIAL_ENCRYPTION_KEY_PREVIOUS', 'is required when CREDENTIAL_ENCRYPTION_KEY_PREVIOUS_VERSION is set');
+    if (previousVersion === undefined) add('CREDENTIAL_ENCRYPTION_KEY_PREVIOUS_VERSION', 'is required when CREDENTIAL_ENCRYPTION_KEY_PREVIOUS is set');
+    if (data.CREDENTIAL_ENCRYPTION_KEY === undefined) add('CREDENTIAL_ENCRYPTION_KEY', 'is required while a previous key is configured');
+    if (previousKey !== undefined && !isBase64Key32(previousKey)) {
+      add('CREDENTIAL_ENCRYPTION_KEY_PREVIOUS', 'must be base64 that decodes to exactly 32 bytes (44 characters)');
+    }
+    if (previousKey !== undefined && previousKey === data.CREDENTIAL_ENCRYPTION_KEY) {
+      add('CREDENTIAL_ENCRYPTION_KEY_PREVIOUS', 'must differ from CREDENTIAL_ENCRYPTION_KEY');
+    }
+    if (previousVersion !== undefined && previousVersion === data.CREDENTIAL_ENCRYPTION_KEY_VERSION) {
+      add('CREDENTIAL_ENCRYPTION_KEY_PREVIOUS_VERSION', 'must differ from CREDENTIAL_ENCRYPTION_KEY_VERSION');
+    }
+  }
+
+  // ---- Production requirements ----
+  if (appEnv === 'production') {
+    if (input.JWT_SECRET === undefined || data.JWT_SECRET === DEV_JWT_SECRET) add('JWT_SECRET', 'needs a real value in production');
+    if (input.JWT_REFRESH_SECRET === undefined || data.JWT_REFRESH_SECRET === DEV_JWT_REFRESH_SECRET) add('JWT_REFRESH_SECRET', 'needs a real value in production');
+    for (const name of atlasNames) if (data[name] === undefined && atlasSet.length === 0) add(name, 'is required in production');
+    if (data.CREDENTIAL_ENCRYPTION_KEY === undefined) add('CREDENTIAL_ENCRYPTION_KEY', 'is required in production');
+    if (data.ATLAS_TENANT_ACCESS_CIDRS === undefined) add('ATLAS_TENANT_ACCESS_CIDRS', 'is required in production');
+  }
+  if (data.JWT_SECRET === data.JWT_REFRESH_SECRET) add('JWT_REFRESH_SECRET', 'must differ from JWT_SECRET');
+
+  // ---- Sessions ----
+  const accessSeconds = durationSeconds(data.JWT_EXPIRES_IN);
+  if (appEnv === 'production' && accessSeconds > 15 * 60) add('JWT_EXPIRES_IN', 'must be at most 15m in production');
+  else if (accessSeconds > 15 * 60) warnings.push('JWT_EXPIRES_IN is longer than 15 minutes; production refuses this.');
+  if (durationSeconds(data.JWT_REFRESH_EXPIRES_IN) <= accessSeconds) add('JWT_REFRESH_EXPIRES_IN', 'must be longer than JWT_EXPIRES_IN');
+
+  // ---- Provisioning ----
+  if (data.PROVISIONING_MODE !== 'off') {
+    for (const name of atlasNames) if (data[name] === undefined) add(name, `is required when PROVISIONING_MODE=${data.PROVISIONING_MODE}`);
+    if (data.CREDENTIAL_ENCRYPTION_KEY === undefined) add('CREDENTIAL_ENCRYPTION_KEY', `is required when PROVISIONING_MODE=${data.PROVISIONING_MODE}`);
+    if (cidrs.length === 0) add('ATLAS_TENANT_ACCESS_CIDRS', `is required when PROVISIONING_MODE=${data.PROVISIONING_MODE}`);
+  }
+  if (data.PROVISIONING_MODE === 'mock' && appEnv === 'production') add('PROVISIONING_MODE', 'mock is not allowed when APP_ENV=production');
+  if (data.PROVISIONING_MODE === 'atlas' && !data.ATLAS_LIVE_PROVISIONING_APPROVED) {
+    add('PROVISIONING_MODE', 'atlas (real Atlas API) needs ATLAS_LIVE_PROVISIONING_APPROVED=true after explicit approval');
+  }
+  // ---- Registration verification providers ----
+  const smsProvider = data.SMS_PROVIDER ?? (appEnv === 'production' ? 'disabled' : 'outbox');
+  const gstProvider = data.GST_VERIFICATION_PROVIDER ?? (appEnv === 'production' ? 'disabled' : 'dev-accept');
+  if (appEnv === 'production' && smsProvider === 'outbox') add('SMS_PROVIDER', 'outbox is for development only and is refused when APP_ENV=production');
+  if (appEnv === 'production' && gstProvider === 'dev-accept') add('GST_VERIFICATION_PROVIDER', 'dev-accept is for development only and is refused when APP_ENV=production');
+
+  if (appEnv === 'production' && data.TENANT_HEADER_MODE !== 'require') warnings.push('TENANT_HEADER_MODE=warn lets requests without X-Tenant-Id through; switch back to require after the rollout.');
+
+  if (problems.length) return { ok: false, problems };
+
+  return {
+    ok: true,
+    warnings,
+    env: {
+      ...data,
+      APP_ENV: appEnv,
+      PLATFORM_MONGODB_URI: data.PLATFORM_MONGODB_URI!,
+      PLATFORM_DB_NAME: dbName,
+      ATLAS_TENANT_ACCESS_CIDRS: cidrs,
+      SMS_PROVIDER: smsProvider,
+      GST_VERIFICATION_PROVIDER: gstProvider,
+    },
+  };
+};

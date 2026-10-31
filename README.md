@@ -1,203 +1,121 @@
-# Insuraa Lite — Backend API
+# Insuraa Lite — Backend API (multi-tenant SaaS)
 
-Production-ready, scalable, and modular REST API backend for **Insuraa Lite** (Insurance Management System), built with **Node.js**, **Express.js**, **TypeScript**, and **MongoDB / Mongoose**.
+One Express + MongoDB API for both frontends:
 
----
+- `Insuraa-lite-frontend` — website + client panel (client admins and their staff)
+- `Insuraa-lite-superadmin` — super admin panel (platform owner)
 
-## 🛠 Tech Stack
+All clients (tenants) share one database. Every tenant-owned record has a `tenantId`,
+and the backend filters by it automatically.
 
-- **Runtime**: Node.js (v18+)
-- **Framework**: Express.js
-- **Language**: TypeScript (strict type checking & modern ES2022)
-- **Database**: MongoDB with Mongoose ODM
-- **Authentication**: JWT (JSON Web Tokens) with Access & Refresh Token rotation
-- **Password Security**: bcryptjs hashing (with salt factor 10)
-- **Validation**: Zod (type-safe request schema validation for body, query, and params)
-- **Security & Utilities**:
-  - `helmet` (Security headers)
-  - `cors` (Configurable CORS origin with credentials)
-  - `express-rate-limit` (Brute-force and DDoS protection)
-  - `cookie-parser` (HTTP-only cookie token handling)
-  - `morgan` (Structured HTTP request logger)
+## Quick start
 
----
-
-## 📁 Project Structure
-
-```
-Insuraa-lite-backend/
-├── src/
-│   ├── config/
-│   │   ├── env.ts              # Zod-validated environment config
-│   │   └── database.ts         # MongoDB connection & lifecycle hooks
-│   ├── constants/
-│   │   ├── httpStatusCodes.ts  # HTTP status constants
-│   │   └── roles.ts            # RBAC roles (ADMIN, AGENT, STAFF)
-│   ├── middlewares/
-│   │   ├── auth.middleware.ts  # JWT verification & role authorization
-│   │   ├── error.middleware.ts # Centralized global error handler
-│   │   ├── rateLimiter.ts      # Rate limiters for general API & auth
-│   │   └── validate.middleware.ts # Zod validator middleware
-│   ├── modules/
-│   │   ├── auth/               # Authentication & session management
-│   │   │   ├── auth.controller.ts
-│   │   │   ├── auth.routes.ts
-│   │   │   ├── auth.service.ts
-│   │   │   └── auth.validation.ts
-│   │   ├── user/               # User model & user management
-│   │   │   ├── user.model.ts
-│   │   │   ├── user.controller.ts
-│   │   │   ├── user.routes.ts
-│   │   │   └── user.service.ts
-│   │   ├── customer/           # Customer / Lead management
-│   │   │   ├── customer.model.ts
-│   │   │   ├── customer.controller.ts
-│   │   │   ├── customer.routes.ts
-│   │   │   ├── customer.service.ts
-│   │   │   └── customer.validation.ts
-│   │   ├── policy/             # Insurance policy management
-│   │   │   ├── policy.model.ts
-│   │   │   ├── policy.controller.ts
-│   │   │   ├── policy.routes.ts
-│   │   │   ├── policy.service.ts
-│   │   │   └── policy.validation.ts
-│   │   └── dashboard/          # Summary metrics & analytics
-│   │       ├── dashboard.controller.ts
-│   │       ├── dashboard.routes.ts
-│   │       └── dashboard.service.ts
-│   ├── types/
-│   │   └── express.d.ts        # Express Request augmentation (req.user)
-│   ├── utils/
-│   │   ├── apiError.ts         # Operational error class
-│   │   ├── apiResponse.ts      # Consistent API response envelope
-│   │   ├── asyncHandler.ts     # Async exception catcher
-│   │   └── jwt.ts              # JWT signing & verification helpers
-│   ├── scripts/
-│   │   └── seed.ts             # Database seeder with sample data
-│   ├── app.ts                  # Express application setup
-│   ├── server.ts               # Server bootstrap & graceful shutdown
-│   └── routes/
-│       └── index.ts            # Top-level API router (/api/v1)
-├── .env.example
-├── .gitignore
-├── package.json
-├── tsconfig.json
-└── README.md
-```
-
----
-
-## 🚀 Getting Started
-
-### 1. Prerequisites
-- Node.js >= 18
-- MongoDB instance running locally (or MongoDB Atlas connection string)
-
-### 2. Install Dependencies
 ```bash
 npm install
+cp .env.example .env        # set APP_ENV and PLATFORM_MONGODB_URI (replica set; database name ending in _dev)
+npm test                    # integration + end-to-end tests on a throwaway in-memory MongoDB
+npm run seed                # WARNING: wipes the database in PLATFORM_MONGODB_URI, then loads demo data
+npm run dev                 # http://localhost:5000/api/health
 ```
 
-### 3. Environment Variables
-Create a `.env` file from `.env.example`:
-```bash
-cp .env.example .env
+Demo logins (password `password123`):
+
+| Email | Lands in |
+| --- | --- |
+| superadmin@insuraa.com | Super admin panel (`/v1/platform/auth/login`) |
+| owner1@insuraa.com | Client One (paid Pro plan) |
+| owner2@insuraa.com | Client Two (7-day trial) |
+| staff@insuraa.com | Works for both clients → workspace picker |
+
+## Folder structure
+
+```
+src/
+  app.ts, server.ts
+  config/              env (validated at startup), database
+  core/                shared plumbing, no business rules
+    http/              ApiError, ApiResponse, asyncHandler
+    auth/jwt.ts        token kinds: platform | tenant | select
+    context/           AsyncLocalStorage request context (tenantId)
+    db/                tenantScope.plugin.ts, withTransaction
+    middlewares/       authenticate, tenantContext, requireRole, validate, error, rateLimiter
+    validation/        shared Zod helpers (objectId, pagination)
+  modules/
+    platform/          NOT tenant-scoped
+      users/           one per human; super admin user endpoints
+      tenants/         one per client; TenantService + super admin client endpoints
+      memberships/     user ↔ tenant + role (managed through tenant/team)
+      plans/           plan catalogue + super admin plan endpoints
+      billing/         subscriptions, payments, BillingService.activatePlan
+    auth/              login, registration (verified), select/switch tenant, refresh, me
+    tenant/            tenant-scoped data (plugin applied)
+      customers/
+      team/
+      billing/         read-only billing view for the client
+    super-admin/       /platform router, dashboard and system info
+  jobs/                hourly: trial expiry, past_due, expired
+  routes/index.ts      mounts /v1/auth, /v1/app/*, /v1/platform/*
+  scripts/             seed, generateModule (npm run make)
+tests/
+  integration/         model-level tenant isolation, payment idempotency, background job
+  e2e/                 full HTTP flows against a real server
+docs/
+  mongodb-atlas-setup.md
 ```
 
-Default `.env` configuration:
-```env
-PORT=5000
-NODE_ENV=development
-CLIENT_URL=http://localhost:3000
+Each feature folder follows the same split: `*.routes.ts` (URLs + middleware only),
+`*.controller.ts` (HTTP in/out), `*.service.ts` (business rules + database),
+`*.model.ts` (schema + indexes), `*.validation.ts` (Zod schemas).
 
-MONGODB_URI=mongodb://localhost:27017/insuraa-lite
+## API layout
 
-JWT_SECRET=super-secret-jwt-key-change-in-production-min-32-chars-long
-JWT_EXPIRES_IN=7d
-JWT_REFRESH_SECRET=super-secret-refresh-key-change-in-production-min-32
-JWT_REFRESH_EXPIRES_IN=30d
+| Prefix | Who | Guard |
+| --- | --- | --- |
+| `/api/v1/auth/*` | Everyone | public or tenant token |
+| `/api/v1/app/*` | Client admin + staff | tenant token + `tenantContext()` |
+| `/api/v1/platform/*` | Super admin | platform token |
 
-RATE_LIMIT_WINDOW_MS=900000
-RATE_LIMIT_MAX_REQUESTS=100
-```
+## Rules for new code
 
-### 4. Seed Initial Data (Optional)
-Run the seeder to create sample admin & agent users, sample customers, and sample policies:
-```bash
-npm run seed
-```
-Default accounts created by seeder:
-- **Admin**: `admin@insuraa.com` / `password123`
-- **Agent**: `agent@insuraa.com` / `password123`
+1. Tenant data model? Add `schema.plugin(tenantScopePlugin)` and put `tenantId` first in every index.
+   `npm run make policy` generates a ready module in `modules/tenant/policy/` and mounts it at `/api/v1/app/policys`.
+2. Never read `tenantId` from the request body, query or headers. It comes from the token via `tenantContext()`.
+3. Platform models (users, tenants, memberships, plans, billing) are not auto-filtered: pass `tenantId` explicitly.
+4. Plan limits: `TenantService.consumeQuota(tenantId, 'customers')` before creating, `releaseQuota` after deleting.
+5. Money in paise (integers). Dates in UTC.
 
-### 5. Run in Development Mode
-```bash
-npm run dev
-```
+## Error codes the frontend should handle
 
-### 6. Build and Run in Production Mode
-```bash
-npm run build
-npm start
-```
+| HTTP | code | Meaning |
+| --- | --- | --- |
+| 401 | `TOKEN_EXPIRED` | call `/auth/refresh` and retry |
+| 401 | `SESSION_REVOKED` | log out |
+| 402 | `SUBSCRIPTION_REQUIRED` | trial/plan ended → go to billing |
+| 403 | `TENANT_SUSPENDED` | client suspended by super admin |
+| 403 | `NOT_A_MEMBER` | user removed from this tenant |
+| 403 | `PLAN_LIMIT_REACHED` | upgrade needed |
+| 403 | `ROLE_REQUIRED` | role too low |
 
----
+## Scripts
 
-## 📡 API Endpoints
+| Command | What it does |
+| --- | --- |
+| `npm run dev` | Start with reload |
+| `npm run build && npm start` | Production build |
+| `npm run bootstrap` | Create indexes, the first super admin (`SUPERADMIN_EMAIL` / `SUPERADMIN_PASSWORD`) and default plans. Never deletes anything |
+| `npm run db:reset -- --confirm=<db name>` | **Drops the whole database.** Refused in production. Run `bootstrap` afterwards |
+| `npm run seed` | Reset DB with demo tenants |
+| `npm run make <name>` | Generate a tenant-scoped module |
+| `npm test` | Integration + end-to-end tests (own in-memory DB, never your .env database) |
+| `npm run test:integration` | Model-level isolation, payment idempotency, background job |
+| `npm run test:e2e` | 45 HTTP checks against a real server |
 
-### 🩺 Health & Status
-| Method | Endpoint | Description | Auth Required |
-|---|---|---|---|
-| `GET` | `/api/health` | Service health check | No |
+## Configuration files
 
-### 🔐 Authentication (`/api/v1/auth`)
-| Method | Endpoint | Description | Auth Required |
-|---|---|---|---|
-| `POST` | `/api/v1/auth/register` | Register a new user | No |
-| `POST` | `/api/v1/auth/login` | Login with email and password | No |
-| `POST` | `/api/v1/auth/refresh` | Refresh access token | No (Uses refresh token) |
-| `POST` | `/api/v1/auth/logout` | Logout & invalidate refresh token | Yes |
-| `GET` | `/api/v1/auth/me` | Get current logged-in user profile | Yes |
-| `PATCH` | `/api/v1/auth/me` | Update personal profile | Yes |
-| `POST` | `/api/v1/auth/change-password`| Change current password | Yes |
-
-### 👥 Customers (`/api/v1/customers`)
-| Method | Endpoint | Description | Auth Required |
-|---|---|---|---|
-| `GET` | `/api/v1/customers` | List customers (pagination, search, filter) | Yes |
-| `POST` | `/api/v1/customers` | Create a new customer | Yes |
-| `GET` | `/api/v1/customers/:id` | Get customer details by ID | Yes |
-| `PATCH` | `/api/v1/customers/:id` | Update customer details | Yes |
-| `DELETE` | `/api/v1/customers/:id`| Remove customer | Yes |
-
-### 🛡 Insurance Policies (`/api/v1/policies`)
-| Method | Endpoint | Description | Auth Required |
-|---|---|---|---|
-| `GET` | `/api/v1/policies` | List policies (pagination, filters by type/status) | Yes |
-| `GET` | `/api/v1/policies/expiring` | Get policies expiring within next 30 days | Yes |
-| `POST` | `/api/v1/policies` | Create new insurance policy | Yes |
-| `GET` | `/api/v1/policies/:id` | Get policy details by ID | Yes |
-| `PATCH` | `/api/v1/policies/:id` | Update policy details | Yes |
-| `DELETE` | `/api/v1/policies/:id` | Remove policy | Yes |
-
-### 📊 Dashboard (`/api/v1/dashboard`)
-| Method | Endpoint | Description | Auth Required |
-|---|---|---|---|
-| `GET` | `/api/v1/dashboard/metrics` | Retrieve aggregated dashboard metrics | Yes |
-
----
-
-## 🔒 Security Features
-1. **Password Hashing**: Pre-save hook using bcrypt with salt rounds.
-2. **Access & Refresh Tokens**: Short-lived access token with refresh token rotation.
-3. **Role-Based Access Control**: Granular authorization by `UserRole` (`ADMIN`, `AGENT`, `STAFF`).
-4. **Input Sanitization & Validation**: Powered by Zod schemas on body, params, and query strings.
-5. **Security Headers**: Powered by Helmet to prevent clickjacking, MIME-sniffing, XSS, etc.
-6. **Graceful Shutdown**: Intercepts `SIGINT` / `SIGTERM` signals to cleanly close database connections and pending requests.
-
-<!-- import to postman link -->
-<!-- http://localhost:5000/api-docs.json -->
-
-## config -> env.ts file
-env.ts aapke .env file ka Gatekeeper (Guard) hai jo ensure karta hai ki backend start hone se pehle saari configurations 100% correct aur strongly-typed hain.
-
+| File | Purpose |
+| --- | --- |
+| `package.json` | Dependencies and the scripts above |
+| `package-lock.json` | Exact dependency versions (managed by npm) |
+| `tsconfig.json` | TypeScript compiler settings; compiles `src/` to `dist/` |
+| `.env.example` | Every environment variable with safe placeholders |
+| `Insuraa-Lite.postman_collection.json` | Old Postman collection. **Out of date**: it lists the pre-multi-tenant endpoints and was generated from the removed Swagger spec |

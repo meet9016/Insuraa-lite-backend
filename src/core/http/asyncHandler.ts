@@ -1,0 +1,12 @@
+/**
+ * asyncHandler(): wraps an async controller so a thrown error or rejected promise is passed
+ * to Express's error handler instead of crashing or hanging the request.
+ */
+import { Request, Response, NextFunction, RequestHandler } from 'express';
+
+export const asyncHandler = (fn: (req: Request, res: Response, next: NextFunction) => Promise<unknown>): RequestHandler => {
+  return (req: Request, res: Response, next: NextFunction) => {
+    Promise.resolve(fn(req, res, next)).catch(next);
+  };
+};
+

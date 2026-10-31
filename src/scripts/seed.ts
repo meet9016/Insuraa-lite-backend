@@ -1,108 +1,102 @@
+/**
+ * `npm run seed`: DESTRUCTIVE. Deletes all data in the database named in PLATFORM_MONGODB_URI and loads
+ * demo data (super admin, plans, a paid client, a trial client, one staff member shared by both,
+ * and sample customers). Use only on an empty development database.
+ */
+import mongoose from 'mongoose';
+import { env } from '../config/env.js';
 import { connectDatabase, disconnectDatabase } from '../config/database.js';
-import { User } from '../models/user.model.js';
-import { Customer } from '../models/customer.model.js';
-import { UserRole } from '../constants/roles.js';
+import '../modules/platform/models.js';
+import { runAsPlatform, runWithContext } from '../core/context/requestContext.js';
+import { User } from '../modules/platform/users/user.model.js';
+import { Tenant } from '../modules/platform/tenants/tenant.model.js';
+import { Membership } from '../modules/platform/memberships/membership.model.js';
+import { Plan } from '../modules/platform/plans/plan.model.js';
+import { Subscription } from '../modules/platform/billing/subscription.model.js';
+import { Payment } from '../modules/platform/billing/payment.model.js';
+import { TenantService } from '../modules/platform/tenants/tenant.service.js';
+import { BillingService } from '../modules/platform/billing/billing.service.js';
+import { Customer } from '../modules/tenant/customers/customer.model.js';
 
-const seedDatabase = async () => {
-  try {
-    console.log('🌱 Starting database seed for Insuraa Lite...');
-    await connectDatabase();
+/**
+ * Demo data. WARNING: deletes everything in the database named in PLATFORM_MONGODB_URI.
+ *
+ *  superadmin@insuraa.com  / password123   → super admin panel
+ *  owner1@insuraa.com      / password123   → Client One (paid plan)
+ *  owner2@insuraa.com      / password123   → Client Two (on trial)
+ *  staff@insuraa.com       / password123   → staff in BOTH clients (shows the workspace picker)
+ */
+const PASSWORD = 'password123';
 
-    // Clear existing data
-    console.log('Cleaning up existing records...');
-    await Customer.deleteMany({});
-    await User.deleteMany({});
+const seed = async () => {
+  if (env.APP_ENV === 'production') throw new Error('npm run seed is disabled when APP_ENV=production.');
+  await connectDatabase();
+  console.log('🌱 Seeding Insuraa Lite (multi-tenant)...');
 
-    // 1. Create Super Admin User
-    await User.create({
-      name: 'Super Admin',
-      email: 'superadmin@insuraa.com',
-      password: 'password123',
-      role: UserRole.SUPER_ADMIN,
-      phone: '+91 9999900000',
+  await runAsPlatform(async () => {
+    // Every platform collection (audit logs are append-only through the model, so the driver is used here).
+    for (const name of mongoose.modelNames()) await mongoose.model(name).collection.deleteMany({});
+    for (const name of mongoose.modelNames()) await mongoose.model(name).syncIndexes(); // also drops old indexes
+
+    await User.create({ name: 'Super Admin', email: 'superadmin@insuraa.com', password: PASSWORD, isSuperAdmin: true });
+
+    const [, pro] = await Plan.create([
+      { code: 'starter_monthly', name: 'Starter', priceInPaise: 99900, interval: 'month', limits: { maxUsers: 3, maxCustomers: 500 }, features: ['customers'], sortOrder: 1 },
+      { code: 'pro_monthly', name: 'Pro', priceInPaise: 249900, interval: 'month', limits: { maxUsers: 10, maxCustomers: 5000 }, features: ['customers', 'reports'], sortOrder: 2 },
+      { code: 'pro_yearly', name: 'Pro (yearly)', priceInPaise: 2499000, interval: 'year', limits: { maxUsers: 10, maxCustomers: 5000 }, features: ['customers', 'reports'], sortOrder: 3 },
+    ]);
+
+    const one = await TenantService.createTenantWithOwner({
+      tenantName: 'Client One Insurance',
+      owner: { name: 'Owner One', email: 'owner1@insuraa.com', password: PASSWORD },
+      enforceSingleTrial: false,
     });
-    console.log('👑 Super Admin user created: superadmin@insuraa.com / password123');
-
-    // 2. Create Admin User
-    await User.create({
-      name: 'Admin User',
-      email: 'admin@insuraa.com',
-      password: 'password123',
-      role: UserRole.ADMIN,
-      phone: '+91 9876543210',
-    });
-    console.log('👤 Admin user created: admin@insuraa.com / password123');
-
-    // 3. Create Agent User
-    const agent = await User.create({
-      name: 'Rahul Sharma',
-      email: 'agent@insuraa.com',
-      password: 'password123',
-      role: UserRole.AGENT,
-      phone: '+91 9876543211',
-    });
-    console.log('👤 Agent user created: agent@insuraa.com / password123');
-
-    // 3. Create Sample Customers
-    await Customer.create({
-      name: 'Aarav Patel',
-      email: 'aarav.patel@example.com',
-      phone: '+91 9823456789',
-      dateOfBirth: new Date('1990-05-15'),
-      gender: 'Male',
-      address: {
-        street: '102 Green Heights, SG Highway',
-        city: 'Ahmedabad',
-        state: 'Gujarat',
-        zipCode: '380054',
-      },
-      status: 'Active',
-      notes: 'High net worth client, interested in wealth protection plans.',
-      createdBy: agent._id,
+    const two = await TenantService.createTenantWithOwner({
+      tenantName: 'Client Two Brokers',
+      owner: { name: 'Owner Two', email: 'owner2@insuraa.com', password: PASSWORD },
+      enforceSingleTrial: false,
     });
 
-    await Customer.create({
-      name: 'Priya Mehta',
-      email: 'priya.mehta@example.com',
-      phone: '+91 9876501234',
-      dateOfBirth: new Date('1994-08-22'),
-      gender: 'Female',
-      address: {
-        street: 'B-404 Sunshine Residency',
-        city: 'Mumbai',
-        state: 'Maharashtra',
-        zipCode: '400050',
-      },
-      status: 'Active',
-      notes: 'Family health insurance required.',
-      createdBy: agent._id,
+    // Client One converts from trial to paid.
+    await BillingService.activatePlan({
+      tenantId: one.tenant._id,
+      planId: pro._id,
+      gateway: 'manual',
+      payment: { amountInPaise: pro.priceInPaise, note: 'Seed payment' },
     });
 
-    await Customer.create({
-      name: 'Vikram Singh',
-      email: 'vikram.singh@example.com',
-      phone: '+91 9123456780',
-      dateOfBirth: new Date('1985-11-03'),
-      gender: 'Male',
-      address: {
-        street: 'Plot 45, Sector 18',
-        city: 'Gurugram',
-        state: 'Haryana',
-        zipCode: '122001',
-      },
-      status: 'Lead',
-      notes: 'Car insurance renewal due next month.',
-      createdBy: agent._id,
-    });
+    // One staff member shared by both clients.
+    const staff = await User.create({ name: 'Ramesh Patel', email: 'staff@insuraa.com', password: PASSWORD });
+    for (const t of [one.tenant, two.tenant]) {
+      await TenantService.consumeQuota(t._id, 'users');
+      await Membership.create({ userId: staff._id, tenantId: t._id, role: 'staff', status: 'active', joinedAt: new Date() });
+    }
 
-    console.log('👥 Sample customers created.');
-    console.log('✅ Seed completed successfully!');
-  } catch (error) {
-    console.error('❌ Error during seeding:', error);
-  } finally {
-    await disconnectDatabase();
-    process.exit(0);
-  }
+    // Customers are created inside each tenant's context, exactly like a real request.
+    const samples = [
+      { tenant: one.tenant, by: one.owner, rows: [['Aarav Patel', 'aarav.patel@example.com', '+91 9823456789'], ['Priya Mehta', 'priya.mehta@example.com', '+91 9876501234']] },
+      { tenant: two.tenant, by: two.owner, rows: [['Vikram Singh', 'vikram.singh@example.com', '+91 9123456780'], ['Aarav Patel', 'aarav.patel@example.com', '+91 9823456789']] },
+    ];
+    for (const s of samples) {
+      await runWithContext({ tenantId: s.tenant._id, userId: s.by._id }, async () => {
+        for (const [name, email, phone] of s.rows) {
+          await TenantService.consumeQuota(s.tenant._id, 'customers');
+          await Customer.create({ name, email, phone, status: 'Active', createdBy: s.by._id });
+        }
+      });
+    }
+  });
+
+  console.log('✅ Seed done. Logins (password: password123):');
+  console.log('   superadmin@insuraa.com  → super admin panel');
+  console.log('   owner1@insuraa.com      → Client One (Pro plan)');
+  console.log('   owner2@insuraa.com      → Client Two (trial)');
+  console.log('   staff@insuraa.com       → both clients (workspace picker)');
 };
 
-seedDatabase();
+seed()
+  .catch((error) => {
+    console.error('❌ Seed failed:', error);
+    process.exitCode = 1;
+  })
+  .finally(() => disconnectDatabase());

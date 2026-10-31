@@ -1,13 +1,32 @@
+/**
+ * Mounts every module under /api.
+ *
+ * /v1/auth (client auth + invitations + password reset), /v1/app/* (tenant token +
+ * tenantContext: tab binding, membership, lifecycle access check, READY gate; this includes
+ * billing, so a company whose trial ended or that is suspended is refused everywhere, billing too),
+ * /v1/platform/auth and /v1/platform/* (super admin only: clients, plans, users, provisioning,
+ * Atlas organizations).
+ * /dev/outbox (emails) and /dev/sms (SMS codes) exist only outside production, with the outbox
+ * transports (local preview of what would be sent).
+ */
 import { Router, Request, Response } from 'express';
-import { authRoutes } from './auth.route.js';
-import { userRoutes } from './user.route.js';
-import { customerRoutes } from './customer.route.js';
-import { superAdminRoutes } from './super-admin/index.js';
-import { ApiResponse } from '../utils/apiResponse.js';
+import { env } from '../config/env.js';
+import { ApiResponse } from '../core/http/apiResponse.js';
+import { requirePlatform } from '../core/middlewares/authenticate.middleware.js';
+import { tenantContext } from '../core/middlewares/tenantContext.middleware.js';
+import { authRoutes, platformAuthRoutes } from '../modules/auth/auth.routes.js';
+import { customerRoutes } from '../modules/tenant/customers/customer.routes.js';
+import { teamRoutes } from '../modules/tenant/team/team.routes.js';
+import { staffRoutes } from '../modules/tenant/staff/staff.routes.js';
+import { policyRoutes } from '../modules/tenant/policies/policy.routes.js';
+import { claimRoutes } from '../modules/tenant/claims/claim.routes.js';
+import { tenantBillingRoutes } from '../modules/tenant/billing/billing.routes.js';
+import { superAdminRoutes } from '../modules/super-admin/superAdmin.routes.js';
+import { outbox } from '../modules/platform/email/email.service.js';
+import { smsOutbox } from '../modules/platform/integrations/sms.service.js';
 
 const router = Router();
 
-// Health check endpoint
 router.get('/health', (_req: Request, res: Response) => {
   ApiResponse.success(res, 'Insuraa Lite Backend is healthy and running', {
     status: 'UP',
@@ -16,10 +35,41 @@ router.get('/health', (_req: Request, res: Response) => {
   });
 });
 
-// Mount module routes
+// ---- Auth (public + any logged-in client user) ----
 router.use('/v1/auth', authRoutes);
-router.use('/v1/users', userRoutes);
-router.use('/v1/customers', customerRoutes);
-router.use('/v1/super-admin', superAdminRoutes);
+
+// ---- Client app: tenant token required, data from that tenant's own database ----
+// Billing has the same lifecycle check as the rest of /v1/app: a blocked company is refused here too
+// (no online payment in this phase; a Super Admin activates plans).
+router.use('/v1/app/billing', tenantContext(), tenantBillingRoutes);
+
+const app = Router();
+app.use(tenantContext());
+app.use('/customers', customerRoutes);
+app.use('/policies', policyRoutes);
+app.use('/claims', claimRoutes);
+app.use('/staff', staffRoutes);
+app.use('/team', teamRoutes);
+router.use('/v1/app', app);
+
+// ---- Super admin: platform token required ----
+router.use('/v1/platform/auth', platformAuthRoutes);
+router.use('/v1/platform', ...requirePlatform, superAdminRoutes);
+
+// ---- Development only: read emails that the outbox transport "sent" ----
+if (env.APP_ENV !== 'production' && env.EMAIL_TRANSPORT === 'outbox') {
+  router.get('/dev/outbox', (req: Request, res: Response) => {
+    const to = typeof req.query.to === 'string' ? req.query.to.toLowerCase() : undefined;
+    const messages = outbox.messages.filter((m) => !to || m.to === to).slice(-50).reverse();
+    ApiResponse.success(res, 'Development outbox', messages.map(({ to: recipient, subject, text, template, sentAt }) => ({ to: recipient, subject, text, template, sentAt })));
+  });
+}
+if (env.APP_ENV !== 'production' && env.SMS_PROVIDER === 'outbox') {
+  router.get('/dev/sms', (req: Request, res: Response) => {
+    const to = typeof req.query.to === 'string' ? req.query.to.replace(/\s/g, '') : undefined;
+    const messages = smsOutbox.messages.filter((m) => !to || m.to.endsWith(to.replace(/^\+?91/, ''))).slice(-50).reverse();
+    ApiResponse.success(res, 'Development SMS outbox', messages);
+  });
+}
 
 export default router;

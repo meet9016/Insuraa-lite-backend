@@ -1,28 +1,27 @@
+/**
+ * Loads and validates the backend's environment variables once at startup.
+ *
+ * Every other file reads configuration from the exported `env` object, never from
+ * process.env directly. The rules live in config/env.schema.ts (parseEnv). Invalid or
+ * missing values stop the process with a list of variable NAMES and rules; values are
+ * never printed, so secrets don't reach logs.
+ *
+ * .env is NOT loaded when NODE_ENV=test is already set in the process, so automated tests
+ * can never pick up real database URIs or Atlas credentials from a developer's .env.
+ * See .env.example for every variable.
+ */
 import dotenv from 'dotenv';
-import { z } from 'zod';
+import { parseEnv } from './env.schema.js';
 
-dotenv.config();
+if (process.env.NODE_ENV !== 'test') dotenv.config();
 
-const envSchema = z.object({
-  PORT: z.string().default('5000').transform((val) => parseInt(val, 10)),
-  NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
-  CLIENT_URL: z.string().default('http://localhost:3000'),
-  SUPERADMIN_CLIENT_URL: z.string().default('http://localhost:3004'),
-  MONGODB_URI: z.string().default('mongodb://localhost:27017/insuraa-lite'),
-  JWT_SECRET: z.string().min(10, 'JWT_SECRET must be at least 10 characters').default('super-secret-jwt-key-change-in-production-min-32-chars-long'),
-  JWT_EXPIRES_IN: z.string().default('7d'),
-  JWT_REFRESH_SECRET: z.string().min(10, 'JWT_REFRESH_SECRET must be at least 10 characters').default('super-secret-refresh-key-change-in-production-min-32'),
-  JWT_REFRESH_EXPIRES_IN: z.string().default('30d'),
-  RATE_LIMIT_WINDOW_MS: z.string().default('900000').transform((val) => parseInt(val, 10)),
-  RATE_LIMIT_MAX_REQUESTS: z.string().default('100').transform((val) => parseInt(val, 10)),
-});
+const result = parseEnv(process.env);
 
-const parsedEnv = envSchema.safeParse(process.env);
-
-if (!parsedEnv.success) {
-  console.error('❌ Invalid environment variables:', parsedEnv.error.format());
+if (!result.ok) {
+  console.error(`❌ Invalid environment variables:\n${result.problems.map((p) => `  - ${p}`).join('\n')}`);
   process.exit(1);
 }
 
-export const env = parsedEnv.data;
+for (const warning of result.warnings) console.warn(`⚠️ ${warning}`);
 
+export const env = result.env;
