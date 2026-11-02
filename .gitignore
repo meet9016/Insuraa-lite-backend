@@ -5,8 +5,9 @@ dist/
 npm-debug.log*
 .DS_Store
 
-# Saved policy PDFs (POLICY_DOCUMENTS_DIR) and any local upload folders - never commit customer PDFs
-storage/
-uploads/
+# Saved policy PDFs (POLICY_DOCUMENTS_DIR) and local upload folders, at the project root only
+# (a leading "/" so source folders named storage/ are NOT ignored) - never commit customer PDFs
+/storage/
+/uploads/
 *.pdf
 !tests/**/*.pdf
