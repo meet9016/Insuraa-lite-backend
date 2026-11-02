@@ -14,7 +14,13 @@
 import { Connection } from 'mongoose';
 import { modelsFor, TENANT_MODEL_NAMES } from './tenantModels.js';
 
-export const TENANT_SCHEMA_VERSION = 1;
+/**
+ * Schema versions (`_system.meta.migrations` lists the ones applied to a database):
+ *   1  collections, indexes and settings (initializeTenantDatabase)
+ *   2  customer email optional: the unique email index only covers customers with an email
+ *      (upgradeTenantDatabase replaces the old index once)
+ */
+export const TENANT_SCHEMA_VERSION = 2;
 export const META_COLLECTION = '_system.meta';
 const META_ID = 'tenant';
 
@@ -84,12 +90,43 @@ export const initializeTenantDatabase = async (
     },
     { upsert: true }
   );
-  // Record the schema migration once (idempotent).
-  await metaCollection.updateOne(
-    { _id: META_ID, 'migrations.version': { $ne: TENANT_SCHEMA_VERSION } },
-    { $push: { migrations: { version: TENANT_SCHEMA_VERSION, appliedAt: now } } }
-  );
+  // Record the schema versions once (idempotent): a new database starts at the latest version.
+  for (let version = 1; version <= TENANT_SCHEMA_VERSION; version++) {
+    await metaCollection.updateOne({ _id: META_ID, 'migrations.version': { $ne: version } }, { $push: { migrations: { version, appliedAt: now } } });
+  }
   return verifyTenantIdentity(conn, input);
+};
+
+/**
+ * Brings an existing tenant database up to TENANT_SCHEMA_VERSION; called on every new connection,
+ * after the identity check. Each step runs once (recorded in `_system.meta.migrations`) and is safe
+ * to repeat or to run from two servers at the same time. A failed step is logged and retried on the
+ * next connection; it never blocks the workspace.
+ *   2: replace the customers' unique email index with one that ignores customers without an email.
+ */
+export const upgradeTenantDatabase = async (conn: Connection, meta: TenantMeta): Promise<void> => {
+  const done = new Set((meta.migrations ?? []).map((m) => m.version));
+  const metaCollection = conn.db!.collection<TenantMeta>(META_COLLECTION);
+  const record = (version: number) =>
+    metaCollection.updateOne(
+      { _id: META_ID, 'migrations.version': { $ne: version } },
+      { $push: { migrations: { version, appliedAt: new Date() } }, $max: { schemaVersion: version }, $set: { updatedAt: new Date() } }
+    );
+  if (!done.has(2)) {
+    try {
+      const customers = modelsFor(conn).Customer;
+      const indexes = (await customers.collection.indexes().catch(() => [])) as { name?: string; partialFilterExpression?: unknown }[];
+      if (indexes.some((i) => i.name === 'tenantId_1_email_1' && !i.partialFilterExpression)) {
+        await customers.collection.dropIndex('tenantId_1_email_1').catch((e: { codeName?: string }) => {
+          if (e?.codeName !== 'IndexNotFound') throw e;
+        });
+      }
+      await customers.createIndexes();
+      await record(2);
+    } catch (error) {
+      console.error(`Tenant database upgrade to version 2 failed for tenant ${meta.tenantId}; it is retried on the next connection. ${(error as Error)?.message ?? ''}`);
+    }
+  }
 };
 
 /**

@@ -131,7 +131,9 @@ export class BillingService {
       tenant.currentPlanId = plan._id;
       tenant.currentSubscriptionId = subscription._id;
       tenant.limits = { maxUsers: plan.limits.maxUsers ?? null, maxCustomers: plan.limits.maxCustomers ?? null };
-      await tenant.save({ session });
+      // Targeted update, not tenant.save(): a client created before the lifecycle existed has no
+      // lifecycle.state yet, and a full save would fail validation (TenantLifecycleService stores it on its first move).
+      await Tenant.updateOne({ _id: tenant._id }, { $set: { currentPlanId: tenant.currentPlanId, currentSubscriptionId: tenant.currentSubscriptionId, limits: tenant.limits } }, { session });
       await TenantLifecycleService.transition(tenant._id, 'ACTIVE_PAID', {
         actor: input.actorId ? { kind: 'user', id: input.actorId.toString() } : { kind: 'system', id: `billing-${input.gateway}` },
         reason: `Plan ${plan.code} activated`,

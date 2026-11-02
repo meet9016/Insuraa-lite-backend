@@ -6,7 +6,8 @@
  *   membership + platform registry. Callers never pass a database name or URI.
  * - The address comes from the registry (AtlasCluster.connectionUri, same environment), the user
  *   from tenant.infra.databaseUser and the password is decrypted (H3) only to open the connection.
- * - Every NEW connection must pass verifyTenantIdentity (_system.meta tenantId + environment).
+ * - Every NEW connection must pass verifyTenantIdentity (_system.meta tenantId + environment), then
+ *   upgradeTenantDatabase brings an older database up to the current schema version (once).
  *   On mismatch the connection is closed, not cached, and a security event is audited.
  * - Concurrent first requests share one opening attempt. At most MAX_CONNECTIONS are kept (least
  *   recently used closed first); idle ones close after IDLE_MS. A small per-tenant pool.
@@ -18,7 +19,7 @@ import { env } from '../../config/env.js';
 import { describeError } from '../../config/redact.js';
 import { ApiError } from '../http/apiError.js';
 import { TenantModels, modelsFor } from './tenantModels.js';
-import { buildTenantUri, verifyTenantIdentity, TenantIdentityError } from './tenantDatabase.js';
+import { buildTenantUri, verifyTenantIdentity, TenantIdentityError, upgradeTenantDatabase } from './tenantDatabase.js';
 import { AtlasCluster } from '../../modules/platform/atlas/atlasCluster.model.js';
 import { CredentialService } from '../../modules/platform/credentials/credential.service.js';
 import { AuditService } from '../../modules/platform/audit/audit.service.js';
@@ -82,7 +83,8 @@ class TenantConnectionManager {
           socketTimeoutMS: 30000,
         })
         .asPromise();
-      await verifyTenantIdentity(conn, { tenantId: key, environment: env.APP_ENV });
+      const meta = await verifyTenantIdentity(conn, { tenantId: key, environment: env.APP_ENV });
+      await upgradeTenantDatabase(conn, meta);
     } catch (error) {
       await conn?.close().catch(() => undefined);
       if (error instanceof TenantIdentityError) {

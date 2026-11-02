@@ -22,6 +22,7 @@ export const AUDIT_RESOURCE_TYPES = [
   'Credential',
   'User',
   'Registration',
+  'ExtractionJob',
   'Membership',
   'Invitation',
   'Session',

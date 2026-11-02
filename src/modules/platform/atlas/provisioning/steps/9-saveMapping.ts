@@ -13,13 +13,21 @@ export async function saveMapping(job: JobDoc): Promise<StepResult> {
   const credential = await Credential.findOne({ ownerId: job.tenantId.toString(), purpose: 'tenant-db-password' }).select('_id').lean();
   const tenant = await Tenant.findById(job.tenantId);
   if (!tenant || !credential) throw new ProvisioningError('TENANT_MISSING', false);
-  tenant.infra.organizationId = job.organizationId ?? null;
-  tenant.infra.projectId = job.projectId ?? null;
-  tenant.infra.clusterId = job.clusterId ?? null;
-  tenant.infra.databaseName = names.databaseName;
-  tenant.infra.databaseUser = names.databaseUser;
-  tenant.infra.credentialId = credential._id;
-  tenant.infra.lastJobId = job._id;
-  await tenant.save();
+  // Targeted update, not tenant.save(): a client created before the lifecycle existed has no
+  // lifecycle.state yet, and a full save would fail validation (TenantLifecycleService stores it on its first move).
+  await Tenant.updateOne(
+    { _id: tenant._id },
+    {
+      $set: {
+        'infra.organizationId': job.organizationId ?? null,
+        'infra.projectId': job.projectId ?? null,
+        'infra.clusterId': job.clusterId ?? null,
+        'infra.databaseName': names.databaseName,
+        'infra.databaseUser': names.databaseUser,
+        'infra.credentialId': credential._id,
+        'infra.lastJobId': job._id,
+      },
+    }
+  );
   return DONE;
 }

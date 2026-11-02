@@ -11,6 +11,17 @@ import { ListPoliciesQuery } from './policy.validation.js';
 const actor = (req: Request) => new Types.ObjectId(req.auth!.sub);
 
 export class PolicyController {
+  static document = async (req: Request, res: Response): Promise<void> => {
+    const { doc, stream } = await PolicyService.document(String(req.params.id), String(req.params.documentId));
+    const name = doc.fileName.replace(/[^\w.\- ]+/g, '_');
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `inline; filename="${name}"`);
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    stream.on('error', () => res.destroy());
+    stream.pipe(res);
+  };
+
   static create = async (req: Request, res: Response): Promise<void> => {
     ApiResponse.created(res, 'Policy created', await PolicyService.create(req.body, actor(req)));
   };
@@ -18,6 +29,10 @@ export class PolicyController {
   static list = async (req: Request, res: Response): Promise<void> => {
     const r = await PolicyService.list(req.query as unknown as ListPoliciesQuery);
     ApiResponse.success(res, 'Policies', r.policies, { page: r.page, limit: r.limit, total: r.total, totalPages: r.totalPages });
+  };
+
+  static summary = async (_req: Request, res: Response): Promise<void> => {
+    ApiResponse.success(res, 'Policy summary', await PolicyService.summary());
   };
 
   static get = async (req: Request, res: Response): Promise<void> => {

@@ -152,11 +152,35 @@ const envSchema = z.object({
   // Email: outbox (kept in memory, readable in development via /api/dev/outbox) or disabled.
   EMAIL_TRANSPORT: z.enum(['outbox', 'disabled'], { message: 'must be outbox or disabled (no real provider is configured yet)' }).default('outbox'),
   EMAIL_FROM: z.string().min(3).max(200).default('Insuraa <no-reply@insuraa.local>'),
+  // ---- AI policy extraction (backend only; never in a frontend variable) ----
+  // Default: false in production (needs business approval for customer data), true elsewhere.
+  AI_EXTRACTION_ENABLED: z.enum(['true', 'false'], { message: 'must be true or false' }).optional(),
+  // Missing key never stops the server: extraction then answers 503 AI_EXTRACTION_NOT_CONFIGURED.
+  OPENAI_API_KEY: z.string().trim().min(20, { message: 'looks too short to be an API key' }).optional(),
+  // Default https://api.openai.com/v1; in tests a local address only (tests can never reach OpenAI).
+  OPENAI_BASE_URL: z.string().url({ message: 'must be a URL' }).optional(),
+  // The one model used for every extraction (text and scanned PDFs). No advanced-model fallback.
+  OPENAI_MODEL: z.string().regex(/^[A-Za-z0-9._:-]{1,80}$/, { message: 'must be a model name' }).default('gpt-4o-mini'),
+  OPENAI_REQUEST_TIMEOUT_MS: int('120000', 600000).pipe(z.number().min(1000, { message: 'must be at least 1000' })),
+  // At most 12, always: the first-12-pages rule can be lowered here, never raised.
+  PDF_MAX_PAGES: int('12', 12).pipe(z.number().min(1, { message: 'must be at least 1' })),
+  PDF_MAX_FILE_SIZE_MB: int('25', 100).pipe(z.number().min(1, { message: 'must be at least 1' })),
+  // Temporary upload folder (default: <OS temp>/insuraa-extractions). Files live only while a job runs.
+  EXTRACTION_TMP_DIR: z.string().trim().min(1).optional(),
+  /** How many PDFs one server reads at the same time (each is a separate AI request). */
+  EXTRACTION_CONCURRENCY: int('3', 10).pipe(z.number().min(1, { message: 'must be at least 1' })),
+  EXTRACTION_JOB_TIMEOUT_MS: int('300000', 3600000).pipe(z.number().min(10000, { message: 'must be at least 10000' })),
+  // Fixed instance id (default: the machine hostname). Jobs are processed only by the instance holding their file.
+  // Saved policy PDFs (permanent): a folder on this server, one subfolder per company. Back it up.
+  POLICY_DOCUMENTS_DIR: z.string().trim().min(1).default('storage/policy-documents'),
+  EXTRACTION_NODE_ID: z.string().regex(/^[A-Za-z0-9._-]{1,64}$/, { message: 'may only use letters, digits, . _ - (max 64)' }).optional(),
 });
 
 type RawEnv = z.infer<typeof envSchema>;
 
-export type Env = Omit<RawEnv, 'APP_ENV' | 'PLATFORM_MONGODB_URI' | 'ATLAS_TENANT_ACCESS_CIDRS' | 'SMS_PROVIDER' | 'GST_VERIFICATION_PROVIDER'> & {
+export type Env = Omit<RawEnv, 'APP_ENV' | 'PLATFORM_MONGODB_URI' | 'ATLAS_TENANT_ACCESS_CIDRS' | 'SMS_PROVIDER' | 'GST_VERIFICATION_PROVIDER' | 'AI_EXTRACTION_ENABLED' | 'OPENAI_BASE_URL'> & {
+  AI_EXTRACTION_ENABLED: boolean;
+  OPENAI_BASE_URL: string;
   APP_ENV: AppEnv;
   PLATFORM_MONGODB_URI: string;
   /** Database name taken from PLATFORM_MONGODB_URI, already checked against APP_ENV. */
@@ -328,6 +352,19 @@ export const parseEnv = (source: Record<string, string | undefined>): ParseEnvRe
   if (appEnv === 'production' && smsProvider === 'outbox') add('SMS_PROVIDER', 'outbox is for development only and is refused when APP_ENV=production');
   if (appEnv === 'production' && gstProvider === 'dev-accept') add('GST_VERIFICATION_PROVIDER', 'dev-accept is for development only and is refused when APP_ENV=production');
 
+  // AI extraction. In tests the OpenAI address must be local, so no test can ever reach the real API.
+  const aiEnabled = data.AI_EXTRACTION_ENABLED !== undefined ? data.AI_EXTRACTION_ENABLED === 'true' : appEnv !== 'production';
+  const openaiBaseUrl = data.OPENAI_BASE_URL ?? (appEnv === 'test' ? 'http://127.0.0.1:9/v1' : 'https://api.openai.com/v1');
+  try {
+    const url = new URL(openaiBaseUrl);
+    const local = LOCAL_HOSTS.has(url.hostname);
+    if (appEnv === 'test' && !local) add('OPENAI_BASE_URL', 'must point to localhost when APP_ENV=test (tests never call the real OpenAI API)');
+    else if (url.protocol !== 'https:' && !(local && appEnv !== 'production')) add('OPENAI_BASE_URL', 'must be https (http only for localhost outside production)');
+  } catch {
+    add('OPENAI_BASE_URL', 'must be a URL');
+  }
+  if (aiEnabled && !data.OPENAI_API_KEY) warnings.push('AI_EXTRACTION_ENABLED is on but OPENAI_API_KEY is not set: policy extraction will answer "not configured".');
+
   if (appEnv === 'production' && data.TENANT_HEADER_MODE !== 'require') warnings.push('TENANT_HEADER_MODE=warn lets requests without X-Tenant-Id through; switch back to require after the rollout.');
 
   if (problems.length) return { ok: false, problems };
@@ -343,6 +380,8 @@ export const parseEnv = (source: Record<string, string | undefined>): ParseEnvRe
       ATLAS_TENANT_ACCESS_CIDRS: cidrs,
       SMS_PROVIDER: smsProvider,
       GST_VERIFICATION_PROVIDER: gstProvider,
+      AI_EXTRACTION_ENABLED: aiEnabled,
+      OPENAI_BASE_URL: openaiBaseUrl.replace(/\/+$/, ''),
     },
   };
 };

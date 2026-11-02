@@ -89,6 +89,97 @@ PROVISIONING_FAILED            ACTIVE_PAID (plan activated: same client, project
 10. **Trial end, retention and deletion** — see "The client lifecycle" above. Old shared-database
     clients: provision + `npm run tenants:migrate`. Code: `src/modules/platform/tenants/tenantMigration.service.ts`.
 
+## AI policy extraction → the policy form (Policies → Upload Policy)
+
+PDFs in (one reading per PDF), the policy form (FRD 8.2) prefilled, the user checks and saves, a
+real policy is created with its PDF attached. No PDF is ever stored in MongoDB.
+
+```
+GET  /api/v1/app/policy-extractions/:id   completed reading + `form`: prefill (form field names, rupees,
+                                          YYYY-MM-DD), a status per field (FOUND, NOT_FOUND,
+                                          NOT_APPLICABLE, MASKED, NEEDS_REVIEW), suggested customer /
+                                          insurance company / plan matches (src/modules/tenant/extractions/prefill.ts)
+POST /api/v1/app/policies { ..., extractionJobId }   the normal policy API: locks the reading (one
+                                          save), copies its PDF to the document store, creates the
+                                          policy, marks the reading saved. A failed save keeps the
+                                          reading for a retry (no new credit).
+GET  /api/v1/app/policy-extractions/:id/document   the uploaded PDF, shown beside the form while it
+                                          is reviewed (creator only, until saved)
+GET  /api/v1/app/policies/:id/documents/:documentId   the attached PDF (policies.read)
+GET  /api/v1/app/policies/summary         the dashboard overview (policies.read): counts and premium
+                                          by effective status and by type, policies added per month
+                                          (last 6 months, India time), renewals due in 30 days, latest 6
+/api/v1/app/insurers                      the company's own insurance companies and plans
+```
+
+- The AI returns printed values only (in the document's own words); normalising and calculations are
+  done by the backend. End / premium end dates and the term are calculated only when not printed
+  (start + N years - 1 day), always marked NEEDS_REVIEW. The printed total premium is compared with
+  the printed net + GST (+ add-on, + stamp duty; Motor: OD + TP) and a difference of more than Rs 1
+  is flagged, never replaced. GST printed only as CGST + SGST / IGST is added up (marked).
+- Plan type: Fresh / Renewal / Port. When not printed but a previous insurer is (portability
+  section): Port (another insurer) or Renewal (same insurer), marked for review.
+- Masked mobile numbers and emails (XXXX / ****) are never prefilled; the user enters them.
+  The full mobile must end with the digits the PDF shows. Customer email is optional (unique when
+  given); older tenant databases get the matching index once on connection (schema version 2,
+  src/core/db/tenantDatabase.ts upgradeTenantDatabase).
+- PDF text keeps its layout: one line per printed line, " | " between table columns, so a label
+  and its amount stay together. Several PDFs are read at the same time (EXTRACTION_CONCURRENCY,
+  default 3 per server).
+- Known wordings ("Single Premium", "IPG", "New") are simply FOUND (the printed word is shown);
+  only refused, missing, calculated or conflicting values need a look. Two printed GST figures that
+  disagree: the one that adds up to the printed total is used. A masked mobile is kept as printed.
+- The client app saves each read PDF as a policy automatically (unless switched off): a clear
+  customer match (`matches.autoCustomerId`) is used, else a new customer is created; a policy that
+  has already ended is saved as Expired. Policies can be edited afterwards (PATCH, also Expired
+  ones; not Cancelled), including the customer's contact details.
+- Also read from the PDF: issue date, policyholder date of birth / gender, insured persons (name,
+  gender, date of birth, age, relationship), add-ons opted (with their premium when printed; shown
+  for reference, not added to the premium), nominee, agent / broker (name, code, phone), TPA.
+  Reference by and commission % are the agency's own, entered by hand.
+- Login date: only a date explicitly labelled as the login date. Customer payment mode (Cash /
+  Online / Cheque / ECS) is separate from the premium payment mode.
+- Customers are only suggested (same mobile / email / name), never assigned.
+- Insurance company / plan: matched with the company's own list by comparable name ("ICICI Lombard"
+  = "ICICI LOMBARD GENERAL INSURANCE CO LTD"; src/modules/tenant/insurers/insurer.lookup.ts). Not in
+  the list: the printed name is proposed as new and added to the list when the policy is saved
+  (`newInsuranceCompany` / `newCompanyPlan` on POST /policies); a similar existing name is shown
+  for the user to pick instead.
+- Policy PDFs: `POLICY_DOCUMENTS_DIR` on the backend server (src/modules/tenant/policies/policyDocuments.ts,
+  behind a DocumentStore interface for a later move to S3). One backend server only for now.
+- The full uploaded PDF is kept (never sent to the AI) until the policy is saved or the reading expires.
+
+```
+POST /api/v1/app/policy-extractions   (one PDF + Idempotency-Key; policies.create; type detected from the PDF)
+  → upload streamed to a temp folder (TempFileStore / LocalDiskStore), checked for "%PDF-"
+  → ONE transaction: job created + 1 AI credit taken (aicreditledger + audit log)
+extraction worker (every API instance; only the instance holding the file claims the job)
+  CHECKING_PDF    file exists, SHA-256 matches the upload
+  LIMITING_PAGES  new PDF with pages 1..12 only (pdf-lib), re-checked by pdf-lib AND pdf.js; original deleted
+  READING_TEXT    text of each page of the 12-page copy (pdf.js)
+  AI_READING      the text, or for scanned pages ONLY the verified 12-page copy, to OpenAI
+  VALIDATING      schema check: missing → null, wrong types → null + warning, never guessed
+GET /api/v1/app/policy-extractions/:id   (creator only; 410 after 2 hours)
+```
+
+- The insurance type is detected from the PDF (not chosen by the user); the result has the policy-form
+  fields (FRD 8.2) of that type. One model for everything: `OPENAI_MODEL` (default gpt-4o-mini).
+- Code: `src/modules/platform/extractions/` (job and ledger models, storage, `pdf/pdfThread.ts`,
+  `ai/prompts.ts` with the PHP reader's rules and the form fields, `ai/openaiClient.ts`),
+  `src/jobs/extraction.worker.ts`, routes in `src/modules/tenant/extractions/`.
+- PDF work runs in a worker thread with a hard timeout, so a huge PDF can't freeze the API.
+- Credits: refunded for our/OpenAI failures (including a 12-page copy too large for OpenAI); not for
+  invalid, corrupt, encrypted or unsupported PDFs or a cancel after processing began. At most one
+  debit and one refund per job (unique ledger index).
+- Restarts: a job resumes only from a file that still exists with the right SHA-256 (the original or
+  the 12-page copy); otherwise FILE_UNAVAILABLE / FILE_INTEGRITY_FAILED and refunded. 2 attempts max.
+  Jobs past their deadline are failed and refunded by any instance; leftover files are swept.
+- Several instances without a shared disk: each upload is processed by the instance that received
+  it (`EXTRACTION_NODE_ID`, default hostname). A shared store can be added behind `TempFileStore`.
+- Switch: `AI_EXTRACTION_ENABLED` (off by default in production). Key: `OPENAI_API_KEY` (backend only).
+- Tests use generated PDFs and a local mock OpenAI (`tests/support/mockOpenAI.ts`); in tests the env
+  rules refuse any non-local OpenAI address.
+
 ## Provisioning (where clients get their project and cluster)
 
 Everything is in `src/modules/platform/atlas/`:
@@ -179,3 +270,4 @@ Each feature folder follows the same pattern: `*.routes.ts` (URLs) → `*.contro
 | `npm run test:integration` | database rules and tenant isolation |
 | `npm run test:e2e` | login, roles, invitations, two clients kept apart |
 | `npm run test:workflow` | the whole system over HTTP with a mock Atlas (scenarios A–G) |
+| `tests/unit/extraction.test.ts` (in `test:unit`) | AI policy extraction with generated PDFs and a mock OpenAI: 12-page limit on every path, credits, recovery, isolation |

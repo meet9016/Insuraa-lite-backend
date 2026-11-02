@@ -21,6 +21,8 @@ import { staffRoutes } from '../modules/tenant/staff/staff.routes.js';
 import { policyRoutes } from '../modules/tenant/policies/policy.routes.js';
 import { claimRoutes } from '../modules/tenant/claims/claim.routes.js';
 import { tenantBillingRoutes } from '../modules/tenant/billing/billing.routes.js';
+import { extractionRoutes } from '../modules/tenant/extractions/extraction.routes.js';
+import { insurerRoutes } from '../modules/tenant/insurers/insurer.routes.js';
 import { superAdminRoutes } from '../modules/super-admin/superAdmin.routes.js';
 import { outbox } from '../modules/platform/email/email.service.js';
 import { smsOutbox } from '../modules/platform/integrations/sms.service.js';
@@ -50,6 +52,10 @@ app.use('/policies', policyRoutes);
 app.use('/claims', claimRoutes);
 app.use('/staff', staffRoutes);
 app.use('/team', teamRoutes);
+// AI policy extraction (upload one PDF, read its first 12 pages; nothing is saved as a policy).
+app.use('/policy-extractions', extractionRoutes);
+// The company's own insurance companies and plans (policy form selects).
+app.use('/insurers', insurerRoutes);
 router.use('/v1/app', app);
 
 // ---- Super admin: platform token required ----

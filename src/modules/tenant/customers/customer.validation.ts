@@ -4,9 +4,12 @@
  */
 import { z } from 'zod';
 
+/** Optional email: a valid address, or empty / left out (policy PDFs often mask it). */
+const optionalEmail = z.union([z.string().trim().toLowerCase().email('Enter a valid email or leave it empty'), z.literal('')]).optional();
+
 export const createCustomerSchema = z.object({
   name: z.string().min(2, 'Name must be at least 2 characters'),
-  email: z.string().email('Valid email is required'),
+  email: optionalEmail.transform((v) => v || undefined),
   phone: z.string().min(7, 'Phone number must be at least 7 digits'),
   dateOfBirth: z.string().optional(),
   gender: z.enum(['Male', 'Female', 'Other']).optional(),
@@ -22,7 +25,8 @@ export const createCustomerSchema = z.object({
   notes: z.string().optional(),
 });
 
-export const updateCustomerSchema = createCustomerSchema.partial();
+/** Update: an empty email removes it. */
+export const updateCustomerSchema = createCustomerSchema.partial().extend({ email: optionalEmail });
 
 export const listCustomersQuerySchema = z.object({
   page: z.coerce.number().int().min(1).default(1),

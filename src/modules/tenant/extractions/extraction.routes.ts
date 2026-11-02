@@ -1,0 +1,38 @@
+/**
+ * AI policy extraction (milestone 1), mounted at /api/v1/app/policy-extractions behind
+ * tenantContext() (signed in, active membership, company not blocked).
+ *
+ *   GET  /config       limits (12 pages, max size), insurance types, AI credits left, availability
+ *   POST /             one PDF (multipart `file`), with an Idempotency-Key header; the insurance type is
+ *                      detected from the document
+ *   GET  /:id          the job (creator only); 410 after the 2-hour result retention
+ *   GET  /:id/document the uploaded PDF, to show beside the policy form (creator only, until saved)
+ *   POST /:id/cancel   cancel (refunded only while still queued)
+ * All need the `policies.create` permission. Uploads: 20 per user per hour (plus AI credits).
+ */
+import { Router } from 'express';
+import rateLimit from 'express-rate-limit';
+import { asyncHandler } from '../../../core/http/asyncHandler.js';
+import { requirePermission } from '../../../core/middlewares/tenantContext.middleware.js';
+import { ExtractionController } from './extraction.controller.js';
+import { receivePdf } from './upload.middleware.js';
+
+const uploadLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000,
+  max: 20,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => `${req.auth?.tid ?? 'none'}:${req.auth?.sub ?? 'none'}`,
+  message: { success: false, code: 'RATE_LIMITED', message: 'Too many PDF uploads. Please try again in an hour.' },
+});
+
+const router = Router();
+const canUpload = requirePermission('policies.create');
+
+router.get('/config', canUpload, asyncHandler(ExtractionController.config));
+router.post('/', canUpload, uploadLimiter, ExtractionController.precheck, receivePdf, asyncHandler(ExtractionController.submit));
+router.get('/:id', canUpload, asyncHandler(ExtractionController.get));
+router.get('/:id/document', canUpload, asyncHandler(ExtractionController.document));
+router.post('/:id/cancel', canUpload, asyncHandler(ExtractionController.cancel));
+
+export const extractionRoutes = router;

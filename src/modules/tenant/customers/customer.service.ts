@@ -27,8 +27,8 @@ const assertId = (id: string) => {
 export class CustomerService {
   static async create(input: CreateCustomerInput, userId: Types.ObjectId): Promise<ICustomer> {
     const { Customer } = tenantModels();
-    const email = input.email.toLowerCase();
-    if (await Customer.exists({ email })) throw ApiError.conflict('Customer with this email already exists.');
+    const email = input.email ? input.email.toLowerCase() : undefined;
+    if (email && (await Customer.exists({ email }))) throw ApiError.conflict('Customer with this email already exists.');
 
     const tenantId = getTenantId()!;
     await TenantService.consumeQuota(tenantId, 'customers');
@@ -73,7 +73,10 @@ export class CustomerService {
   static async update(id: string, input: UpdateCustomerInput) {
     assertId(id);
     const { Customer } = tenantModels();
-    const update: Record<string, unknown> = { ...input };
+    const { email: _email, ...rest } = input;
+    const update: Record<string, unknown> = { ...rest };
+    const unset: Record<string, ''> = {};
+    if (input.email === '') unset.email = '';
     if (input.email) {
       update.email = input.email.toLowerCase();
       if (await Customer.exists({ email: update.email as string, _id: { $ne: new Types.ObjectId(id) } })) {
@@ -82,7 +85,7 @@ export class CustomerService {
     }
     if (input.dateOfBirth) update.dateOfBirth = new Date(input.dateOfBirth);
 
-    const updated = await Customer.findByIdAndUpdate(id, { $set: update }, { returnDocument: 'after', runValidators: true }).lean();
+    const updated = await Customer.findByIdAndUpdate(id, { $set: update, ...(Object.keys(unset).length ? { $unset: unset } : {}) }, { returnDocument: 'after', runValidators: true }).lean();
     if (!updated) throw ApiError.notFound('Customer not found');
     return (await attachUsers([updated], ['createdBy']))[0];
   }

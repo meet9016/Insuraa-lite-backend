@@ -20,13 +20,18 @@ export async function activate(job: JobDoc): Promise<StepResult> {
   const tenant = await Tenant.findById(job.tenantId);
   if (!tenant) throw new ProvisioningError('TENANT_MISSING', false);
   const now = new Date();
+  const set: Record<string, unknown> = {};
   if (tenant.infra.status === 'LEGACY_SHARED') {
     tenant.set('infra.migration.status', 'READY_TO_MIGRATE');
+    set['infra.migration.status'] = 'READY_TO_MIGRATE';
   } else {
     tenant.infra.status = 'READY';
     tenant.infra.readyAt = now;
+    Object.assign(set, { 'infra.status': 'READY', 'infra.readyAt': now });
   }
-  await tenant.save();
+  // Targeted update, not tenant.save(): a client created before the lifecycle existed has no
+  // lifecycle.state yet, and a full save would fail validation (TenantLifecycleService stores it on its first move).
+  await Tenant.updateOne({ _id: tenant._id }, { $set: set });
   // The trial starts when the workspace is usable (not at registration). A retried step finds
   // the client already ACTIVE_TRIAL and leaves it as it is.
   if (tenant.infra.status === 'READY' && lifecycleOf(tenant.toObject()).state === 'PROVISIONING') {

@@ -250,3 +250,20 @@ test('#4 clients without stored allowances are never unlimited by accident; paid
   assert.equal((await m.Tenant.findById(normal._id).lean())!.entitlements.aiCredits.used, 50, 'never more than assigned, never negative');
   await assert.rejects(EntitlementService.consume(normal._id, 'aiCredits', -1), { statusCode: 400 });
 });
+
+test('plan activation works for a client created before the lifecycle existed (no lifecycle stored)', async () => {
+  // Regression: a full tenant.save() failed with "lifecycle.state is required" on such clients.
+  const plan = await m.Plan.create({ code: `legacy_plan_${++seq}`, name: 'Starter', priceInPaise: 99900, interval: 'month', limits: { maxUsers: 5, maxCustomers: 50 } });
+  const t = await newCompany();
+  await m.Tenant.collection.updateOne(
+    { _id: t._id },
+    { $unset: { lifecycle: '', entitlements: '' }, $set: { status: 'trial', trial: { startedAt: new Date(Date.now() - 2 * DAY), endsAt: new Date(Date.now() + 5 * DAY) } } }
+  );
+  assert.equal((await m.Tenant.collection.findOne({ _id: t._id }))!.lifecycle, undefined, 'set up as an old record');
+  await P(() => m.BillingService.activatePlan({ tenantId: t._id, planId: plan._id, gateway: 'manual', payment: { amountInPaise: 99900, note: 'offline' } }));
+  const paid = (await m.Tenant.findById(t._id).lean())!;
+  assert.equal(paid.lifecycle.state, 'ACTIVE_PAID');
+  assert.ok(paid.currentSubscriptionId && paid.currentPlanId);
+  assert.equal(paid.limits.maxUsers, 5);
+  assert.equal(paid.entitlements.source, 'subscription');
+});

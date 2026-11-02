@@ -1,8 +1,8 @@
 /**
  * Tenant business models, registered separately on each database connection.
  *
- * modelsFor(connection) builds (once per connection) the Customer, StaffProfile, Policy and
- * Claim models on THAT connection, so a model is never shared between tenant databases.
+ * modelsFor(connection) builds (once per connection) the Customer, StaffProfile, Policy, Claim,
+ * InsuranceCompany and CompanyPlan models on THAT connection, so a model is never shared between tenant databases.
  * - READY tenants: the connection is the tenant's own database (tenantConnections.ts).
  * - LEGACY_SHARED tenants: the shared platform connection (until their data is migrated).
  * tenantContext puts the right set in the request context; services call tenantModels().
@@ -14,12 +14,15 @@ import { customerSchema, ICustomer } from '../../modules/tenant/customers/custom
 import { staffProfileSchema, IStaffProfile } from '../../modules/tenant/staff/staffProfile.model.js';
 import { policySchema, IPolicy } from '../../modules/tenant/policies/policy.model.js';
 import { claimSchema, IClaim } from '../../modules/tenant/claims/claim.model.js';
+import { insuranceCompanySchema, companyPlanSchema, IInsuranceCompany, ICompanyPlan } from '../../modules/tenant/insurers/insurer.model.js';
 
 export interface TenantModels {
   Customer: Model<ICustomer>;
   StaffProfile: Model<IStaffProfile>;
   Policy: Model<IPolicy>;
   Claim: Model<IClaim>;
+  InsuranceCompany: Model<IInsuranceCompany>;
+  CompanyPlan: Model<ICompanyPlan>;
 }
 
 /** Model name -> schema. Collection names follow Mongoose defaults (customers, staffprofiles, ...). */
@@ -28,6 +31,8 @@ const SCHEMAS = {
   StaffProfile: staffProfileSchema,
   Policy: policySchema,
   Claim: claimSchema,
+  InsuranceCompany: insuranceCompanySchema,
+  CompanyPlan: companyPlanSchema,
 } as const;
 
 export const TENANT_MODEL_NAMES = Object.keys(SCHEMAS) as (keyof TenantModels)[];
@@ -44,6 +49,8 @@ export const modelsFor = (connection: Connection): TenantModels => {
     StaffProfile: build('StaffProfile'),
     Policy: build('Policy'),
     Claim: build('Claim'),
+    InsuranceCompany: build('InsuranceCompany'),
+    CompanyPlan: build('CompanyPlan'),
   };
   cache.set(connection, models);
   return models;

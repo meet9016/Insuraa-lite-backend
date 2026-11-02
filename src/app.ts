@@ -36,7 +36,8 @@ export const createApp = (): Application => {
       origin: allowedOrigins(),
       credentials: true,
       methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-      allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'X-Tenant-Id', 'X-CSRF-Protection'],
+      // Idempotency-Key: policy PDF uploads (a retried upload returns the same job, no second charge).
+      allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'X-Tenant-Id', 'X-CSRF-Protection', 'Idempotency-Key'],
     })
   );
 

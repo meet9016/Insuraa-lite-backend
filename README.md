@@ -76,6 +76,10 @@ src/
       credentials/       encrypted database passwords and Atlas secrets
       email/ audit/      email templates + outbox, audit log
       workers/           worker heartbeat (is a background worker running?)
+      extractions/       AI policy extraction: jobs, credit ledger, temp file store, PDF thread, OpenAI client, prompts
+    tenant/insurers/     the company's own insurance companies and plans
+    tenant/extractions/  upload routes and the policy-form prefill (prefill.ts)
+    tenant/policies/     policies, incl. FRD 8.2 fields and attached PDFs (policyDocuments.ts)
     tenant/              each client's own data: customers, policies, claims, staff, team, billing view
     super-admin/         /v1/platform router, dashboard and system info
   jobs/                  lifecycle.job.ts (trials, retention, paid plans; every 5 min), provisioning.worker.ts
@@ -123,6 +127,8 @@ Each feature folder follows the same split: `*.routes.ts` (URLs + middleware onl
 | 503 | `WORKSPACE_PREPARING` / `WORKSPACE_PROVISIONING_FAILED` | own database not ready yet / failed |
 | 403 | `NOT_A_MEMBER` | user removed from this company |
 | 403 | `POLICY_QUOTA_EXCEEDED` / `AI_CREDITS_EXHAUSTED` / `ENTITLEMENTS_NOT_SET` | allowance used up / not set up yet |
+| 503 | `AI_EXTRACTION_DISABLED` / `AI_EXTRACTION_NOT_CONFIGURED` | AI policy reading switched off / no OpenAI key |
+| 410 | `RESULT_EXPIRED` | an extraction result older than 2 hours |
 | 403 | `PLAN_LIMIT_REACHED` / `ROLE_REQUIRED` / `PERMISSION_REQUIRED` | limit or permission |
 | 409 / 428 | `TENANT_MISMATCH` / `TENANT_HEADER_REQUIRED` | the tab shows another company: reload |
 | 429 | `RATE_LIMITED` / `VERIFICATION_LIMIT` | too many requests / verification messages |

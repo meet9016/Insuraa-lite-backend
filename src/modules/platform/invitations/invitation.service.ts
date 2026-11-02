@@ -261,7 +261,9 @@ export class InvitationService {
       if (invitation.role === TenantRole.OWNER) {
         if (tenant.ownerUserId && !tenant.ownerUserId.equals(user._id)) throw ApiError.conflict('This organization already has an owner.');
         tenant.ownerUserId = user._id;
-        await tenant.save({ session });
+        // Targeted update, not tenant.save(): a client created before the lifecycle existed has no
+        // lifecycle.state yet, and a full save would fail validation (TenantLifecycleService stores it on its first move).
+        await Tenant.updateOne({ _id: tenant._id }, { $set: { ownerUserId: user._id } }, { session });
       }
       invitation.acceptedUserId = user._id;
       await invitation.save({ session });

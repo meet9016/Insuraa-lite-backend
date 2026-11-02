@@ -240,3 +240,36 @@ test('MongoDB credentials are redacted from error text', () => {
   assert.ok(described.startsWith('Error: ') && described.endsWith('(code 18)'));
   assert.equal(describeError('a string'), 'Unknown error');
 });
+
+// ---- AI policy extraction settings (milestone 1) ----
+test('AI extraction: off by default in production, on elsewhere; a missing key never stops the server', () => {
+  const prod = parseEnv(prodEnv());
+  assert.ok(prod.ok && prod.env.AI_EXTRACTION_ENABLED === false, 'production default is off');
+  const dev = parseEnv(devEnv());
+  assert.ok(dev.ok && dev.env.AI_EXTRACTION_ENABLED === true && dev.env.OPENAI_API_KEY === undefined, 'dev starts without a key');
+  assert.ok(dev.ok && dev.warnings.some((w) => w.includes('OPENAI_API_KEY')), 'only a warning');
+  const on = parseEnv({ ...prodEnv(), AI_EXTRACTION_ENABLED: 'true' });
+  assert.ok(on.ok && on.env.AI_EXTRACTION_ENABLED === true);
+  assert.ok(hasProblem(parseEnv({ ...devEnv(), AI_EXTRACTION_ENABLED: 'yes' }), 'AI_EXTRACTION_ENABLED'));
+});
+
+test('AI extraction: tests can only use a local OpenAI address; production needs https', () => {
+  const testEnv = { ...devEnv(), APP_ENV: 'test', NODE_ENV: 'test', PLATFORM_MONGODB_URI: 'mongodb://127.0.0.1:27017/insuraa_platform_x_test?replicaSet=rs0' };
+  const def = parseEnv(testEnv);
+  assert.ok(def.ok && def.env.OPENAI_BASE_URL.startsWith('http://127.0.0.1'), 'test default is local and unroutable');
+  assert.ok(hasProblem(parseEnv({ ...testEnv, OPENAI_BASE_URL: 'https://api.openai.com/v1' }), 'OPENAI_BASE_URL', 'localhost'));
+  assert.ok(hasProblem(parseEnv({ ...prodEnv(), OPENAI_BASE_URL: 'http://127.0.0.1:9/v1' }), 'OPENAI_BASE_URL', 'https'));
+  const prod = parseEnv(prodEnv());
+  assert.ok(prod.ok && prod.env.OPENAI_BASE_URL === 'https://api.openai.com/v1');
+});
+
+test('AI extraction: at most 12 pages, sane size and timeouts', () => {
+  assert.ok(hasProblem(parseEnv({ ...devEnv(), PDF_MAX_PAGES: '13' }), 'PDF_MAX_PAGES'));
+  assert.ok(hasProblem(parseEnv({ ...devEnv(), PDF_MAX_PAGES: '0' }), 'PDF_MAX_PAGES'));
+  const ok = parseEnv({ ...devEnv(), PDF_MAX_PAGES: '8' });
+  assert.ok(ok.ok && ok.env.PDF_MAX_PAGES === 8, 'can be lowered');
+  const d = parseEnv(devEnv());
+  assert.ok(d.ok && d.env.PDF_MAX_PAGES === 12 && d.env.PDF_MAX_FILE_SIZE_MB === 25 && d.env.OPENAI_MODEL === 'gpt-4o-mini' && !('OPENAI_MODEL_ADVANCED' in d.env));
+  assert.ok(hasProblem(parseEnv({ ...devEnv(), OPENAI_REQUEST_TIMEOUT_MS: '10' }), 'OPENAI_REQUEST_TIMEOUT_MS'));
+  assert.ok(hasProblem(parseEnv({ ...devEnv(), EXTRACTION_NODE_ID: 'bad id!' }), 'EXTRACTION_NODE_ID'));
+});
