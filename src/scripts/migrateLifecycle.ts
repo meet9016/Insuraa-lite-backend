@@ -24,8 +24,8 @@ import { Tenant, ITenant, TenantEntitlements } from '../modules/platform/tenants
 import { lifecycleOf } from '../modules/platform/tenants/tenantLifecycle.service.js';
 import { tenantConnections } from '../core/db/tenantConnections.js';
 import { legacyModels } from '../core/db/tenantModels.js';
+import { flag } from './cliArgs.js';
 
-const flag = (name: string) => process.argv.includes(`--${name}`);
 
 /** Policies the client already has (null when its data can't be read right now). */
 const policyCount = async (tenant: ITenant): Promise<number | null> => {

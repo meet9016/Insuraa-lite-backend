@@ -9,6 +9,7 @@
 import mongoose from 'mongoose';
 import { env } from '../config/env.js';
 import { connectDatabase, disconnectDatabase } from '../config/database.js';
+import { arg } from './cliArgs.js';
 
 const reset = async () => {
   if (env.NODE_ENV === 'production' || env.APP_ENV === 'production') throw new Error('db:reset is disabled in production.');
@@ -16,7 +17,7 @@ const reset = async () => {
 
   await connectDatabase();
   const dbName = mongoose.connection.name;
-  const confirm = process.argv.find((a) => a.startsWith('--confirm='))?.split('=')[1];
+  const confirm = arg('confirm');
   if (confirm !== dbName) {
     throw new Error(`Refusing to drop "${dbName}". Re-run with --confirm=${dbName} if you are sure.`);
   }

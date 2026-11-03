@@ -8,9 +8,10 @@
 import { connectDatabase, disconnectDatabase } from '../config/database.js';
 import { getCredentialCipher } from '../core/crypto/credentialKeys.js';
 import * as CredentialService from '../modules/platform/credentials/credential.service.js';
+import { flag } from './cliArgs.js';
 
 const main = async (): Promise<void> => {
-  const dryRun = process.argv.includes('--dry-run');
+  const dryRun = flag('dry-run');
   const cipher = getCredentialCipher();
   await connectDatabase();
 

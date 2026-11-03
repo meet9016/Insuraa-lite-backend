@@ -139,6 +139,10 @@ objects with real state or a lifecycle. Details, tenant vs platform models and t
 
 ## Scripts
 
+Options go after `--`, e.g. `npm run tenants:migrate -- --tenant=<id> --dry-run`; this also works in
+Windows PowerShell (`src/scripts/cliArgs.ts`). The one exception is `--apply`, which npm swallows in
+PowerShell: write the separator quoted there, `npm run tenants:migrate-lifecycle '--' --apply`.
+
 | Command | What it does |
 | --- | --- |
 | `npm run dev` | Start with reload |

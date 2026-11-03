@@ -11,9 +11,8 @@ import { connectDatabase, disconnectDatabase } from '../config/database.js';
 import { runAsPlatform } from '../core/context/requestContext.js';
 import '../modules/platform/models.js';
 import * as TenantMigrationService from '../modules/platform/tenants/tenantMigration.service.js';
+import { arg, flag } from './cliArgs.js';
 
-const arg = (name: string) => process.argv.find((a) => a.startsWith(`--${name}=`))?.split('=')[1];
-const flag = (name: string) => process.argv.includes(`--${name}`);
 
 const main = async () => {
   const tenant = arg('tenant');
