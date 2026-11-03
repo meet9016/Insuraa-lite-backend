@@ -14,12 +14,12 @@ import mongoose, { Types } from 'mongoose';
 let rs: MongoMemoryReplSet;
 const m = {} as {
   Tenant: typeof import('../../src/modules/platform/tenants/tenant.model.js').Tenant;
-  TenantService: typeof import('../../src/modules/platform/tenants/tenant.service.js').TenantService;
+  TenantService: typeof import('../../src/modules/platform/tenants/tenant.service.js');
   Membership: typeof import('../../src/modules/platform/memberships/membership.model.js').Membership;
   User: typeof import('../../src/modules/platform/users/user.model.js').User;
   Session: typeof import('../../src/modules/platform/sessions/session.model.js').Session;
-  SessionService: typeof import('../../src/modules/platform/sessions/session.service.js').SessionService;
-  AuthService: typeof import('../../src/modules/auth/auth.service.js').AuthService;
+  SessionService: typeof import('../../src/modules/platform/sessions/session.service.js');
+  AuthService: typeof import('../../src/modules/auth/auth.service.js');
   runAsPlatform: typeof import('../../src/core/context/requestContext.js').runAsPlatform;
 };
 const DAY = 24 * 60 * 60 * 1000;
@@ -45,12 +45,12 @@ before(async () => {
     SESSION_ROTATION_GRACE_MS: String(GRACE_MS),
   });
   m.Tenant = (await import('../../src/modules/platform/tenants/tenant.model.js')).Tenant;
-  m.TenantService = (await import('../../src/modules/platform/tenants/tenant.service.js')).TenantService;
+  m.TenantService = await import('../../src/modules/platform/tenants/tenant.service.js');
   m.Membership = (await import('../../src/modules/platform/memberships/membership.model.js')).Membership;
   m.User = (await import('../../src/modules/platform/users/user.model.js')).User;
   m.Session = (await import('../../src/modules/platform/sessions/session.model.js')).Session;
-  m.SessionService = (await import('../../src/modules/platform/sessions/session.service.js')).SessionService;
-  m.AuthService = (await import('../../src/modules/auth/auth.service.js')).AuthService;
+  m.SessionService = await import('../../src/modules/platform/sessions/session.service.js');
+  m.AuthService = await import('../../src/modules/auth/auth.service.js');
   m.runAsPlatform = (await import('../../src/core/context/requestContext.js')).runAsPlatform;
   await import('../../src/modules/platform/models.js');
   await mongoose.connect(process.env.PLATFORM_MONGODB_URI!);
@@ -156,19 +156,41 @@ test('genuine reuse of an old refresh token (theft) is still detected and ends t
 });
 
 test('a company blocked in the instant after the check: the rotated token is handed back with the error', async () => {
-  const { expired, deviceA } = await twoCompanyPerson();
+  const { expired, active, deviceA } = await twoCompanyPerson();
   // Simulate the race: the company is usable at the check, blocked right after the rotation.
   await m.Tenant.updateOne({ _id: expired._id }, { $set: { 'lifecycle.trialEndsAt': new Date(Date.now() + DAY) } });
-  const original = m.SessionService.rotate;
-  m.SessionService.rotate = async (...args: Parameters<typeof original>) => {
-    const out = await original.apply(m.SessionService, args);
-    await expire(expired._id);
-    return out;
+  // The real SessionService.rotate() runs; the hook is one layer down, on the Mongoose model: its
+  // only findOneAndUpdate is rotate()'s compare-and-set. Once that write is done, the company is
+  // blocked, before rotate() returns. (ES module exports can't be replaced; model methods can.)
+  type Exec = (...args: unknown[]) => Promise<unknown>;
+  const model = m.Session as unknown as { findOneAndUpdate: (...args: unknown[]) => { exec: Exec } };
+  const original = model.findOneAndUpdate;
+  const hashBefore = await hashOf(deviceA.session._id);
+  let rotatedInDatabase = false;
+  model.findOneAndUpdate = function (this: unknown, ...args: unknown[]) {
+    const query = original.apply(this, args);
+    const run = query.exec.bind(query);
+    query.exec = async (...execArgs: unknown[]) => {
+      const out = await run(...execArgs);
+      rotatedInDatabase = out !== null;
+      await expire(expired._id);
+      return out;
+    };
+    return query;
   };
+  let handedBack: string | undefined;
   try {
-    await assert.rejects(m.AuthService.refresh(deviceA.refreshToken, 'tenant', expired._id.toString()), (e: { code: string; rotatedRefreshToken?: string }) => e.code === 'TRIAL_EXPIRED' && typeof e.rotatedRefreshToken === 'string');
+    await assert.rejects(m.AuthService.refresh(deviceA.refreshToken, 'tenant', expired._id.toString()), (e: { code: string; rotatedRefreshToken?: string }) => {
+      handedBack = e.rotatedRefreshToken;
+      return e.code === 'TRIAL_EXPIRED' && typeof e.rotatedRefreshToken === 'string';
+    });
   } finally {
-    m.SessionService.rotate = original;
+    model.findOneAndUpdate = original;
   }
+  assert.ok(rotatedInDatabase, 'the real rotation ran');
+  assert.notEqual(await hashOf(deviceA.session._id), hashBefore, 'the stored token changed');
   assert.equal(await revoked(deviceA.session._id), false);
+  // The token handed back with the error is the session's real current token: it still works for the active company.
+  const next = await m.AuthService.refresh(handedBack, 'tenant', active._id.toString());
+  assert.equal((next.result as { tenant?: { id: string } }).tenant?.id, active._id.toString());
 });

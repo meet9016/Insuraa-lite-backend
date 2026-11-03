@@ -258,7 +258,8 @@ scripts/       bootstrap, seed (destructive), migrate tenant data, rotate creden
 
 Each feature folder follows the same pattern: `*.routes.ts` (URLs) → `*.controller.ts`
 (request/response) → `*.service.ts` (the logic) → `*.model.ts` (database), with input checks in
-`*.validation.ts`.
+`*.validation.ts`. Controllers and services are plain exported functions; tenant data is always
+reached through `tenantModels()` (the client's own database). See `CONVENTIONS.md`.
 
 ## Tests
 
@@ -271,3 +272,4 @@ Each feature folder follows the same pattern: `*.routes.ts` (URLs) → `*.contro
 | `npm run test:e2e` | login, roles, invitations, two clients kept apart |
 | `npm run test:workflow` | the whole system over HTTP with a mock Atlas (scenarios A–G) |
 | `tests/unit/extraction.test.ts` (in `test:unit`) | AI policy extraction with generated PDFs and a mock OpenAI: 12-page limit on every path, credits, recovery, isolation |
+| `tests/unit/generateModule.test.ts` (in `test:unit`) | `npm run make` on a temporary copy of the backend: layered files, tenant-scoped model registered in `tenantModels.ts`, the copy compiles |

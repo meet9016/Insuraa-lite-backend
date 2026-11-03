@@ -17,9 +17,9 @@ import { ClientSession, Types } from 'mongoose';
 import { env } from '../../../config/env.js';
 import { ApiError } from '../../../core/http/apiError.js';
 import { tenantConnections } from '../../../core/db/tenantConnections.js';
-import { AuditService } from '../audit/audit.service.js';
+import * as AuditService from '../audit/audit.service.js';
 import { Membership } from '../memberships/membership.model.js';
-import { SessionService } from '../sessions/session.service.js';
+import * as SessionService from '../sessions/session.service.js';
 import { Subscription } from '../billing/subscription.model.js';
 import { Tenant, ITenant, TenantEntitlements } from './tenant.model.js';
 import { ACCESS_STATES, LifecycleState, NOT_READY_STATES, TenantLifecycle, effectiveState, statesAllowedInto } from './tenantLifecycle.js';
@@ -85,135 +85,133 @@ interface TransitionOptions {
   action?: string;
 }
 
-export class TenantLifecycleService {
-  /**
-   * Moves the client to `to` if its current state allows it (and is in `from`, when given).
-   * Returns the updated tenant, or throws 409 INVALID_LIFECYCLE_TRANSITION.
-   */
-  static async transition(tenantId: Types.ObjectId | string, to: LifecycleState, options: TransitionOptions): Promise<ITenant> {
-    const allowed = statesAllowedInto(to).filter((s) => !options.from || options.from.includes(s));
-    const now = new Date();
-    const apply = async (fromState: LifecycleState | null, filter: Record<string, unknown>) =>
-      Tenant.findOneAndUpdate(
-        { _id: tenantId, ...(options.where ?? {}), ...filter },
-        {
-          $set: { 'lifecycle.state': to, 'lifecycle.stateChangedAt': now, ...(options.set ?? {}) },
-          $push: { 'lifecycle.history': { $each: [{ from: fromState, to, at: now, actor: { kind: options.actor.kind, id: options.actor.id ?? null }, reason: options.reason ?? null }], $slice: -200 } },
-        },
-        { returnDocument: 'before', session: options.session, lean: true }
-      );
-
-    // Read the current state, then move only if it is still that state (compare-and-set). If another
-    // action changed it in between, read again (at most 3 times) and re-check the rules.
-    let before = null;
-    for (let attempt = 0; attempt < 3 && !before; attempt++) {
-      const current = await Tenant.findById(tenantId).select('lifecycle.state').session(options.session ?? null).lean();
-      if (!current) throw ApiError.notFound('Client not found.');
-      const state = current.lifecycle?.state as LifecycleState | undefined;
-      if (!state) {
-        // A client created before the lifecycle existed: store its derived lifecycle first.
-        const raw = await Tenant.collection.findOne({ _id: new Types.ObjectId(String(tenantId)), 'lifecycle.state': { $exists: false } }, { session: options.session });
-        if (raw) {
-          const derived = lifecycleOf(raw as never);
-          await Tenant.updateOne(
-            { _id: tenantId, 'lifecycle.state': { $exists: false } },
-            { $set: { lifecycle: { ...derived, stateChangedAt: now, history: [] } } },
-            { session: options.session, strict: false }
-          );
-        }
-        continue;
-      }
-      if (!allowed.includes(state)) break;
-      before = await apply(state, { 'lifecycle.state': state });
-    }
-    if (!before) {
-      const current = await Tenant.findById(tenantId).select('lifecycle').session(options.session ?? null).lean();
-      if (!current) throw ApiError.notFound('Client not found.');
-      throw ApiError.conflict(`This client is ${lifecycleOf(current).state.replace(/_/g, ' ').toLowerCase()} and can't move to ${to.replace(/_/g, ' ').toLowerCase()}.`, 'INVALID_LIFECYCLE_TRANSITION');
-    }
-    const from = (before.lifecycle?.state ?? null) as LifecycleState | null;
-    await AuditService.record(
+/**
+ * Moves the client to `to` if its current state allows it (and is in `from`, when given).
+ * Returns the updated tenant, or throws 409 INVALID_LIFECYCLE_TRANSITION.
+ */
+export const transition = async (tenantId: Types.ObjectId | string, to: LifecycleState, options: TransitionOptions): Promise<ITenant> => {
+  const allowed = statesAllowedInto(to).filter((s) => !options.from || options.from.includes(s));
+  const now = new Date();
+  const apply = async (fromState: LifecycleState | null, filter: Record<string, unknown>) =>
+    Tenant.findOneAndUpdate(
+      { _id: tenantId, ...(options.where ?? {}), ...filter },
       {
-        actor: { kind: options.actor.kind, id: options.actor.id ?? null },
-        action: options.action ?? 'tenant.lifecycle.changed',
-        resourceType: 'Tenant',
-        resourceId: String(tenantId),
-        metadata: { from, to, reason: options.reason ?? null },
+        $set: { 'lifecycle.state': to, 'lifecycle.stateChangedAt': now, ...(options.set ?? {}) },
+        $push: { 'lifecycle.history': { $each: [{ from: fromState, to, at: now, actor: { kind: options.actor.kind, id: options.actor.id ?? null }, reason: options.reason ?? null }], $slice: -200 } },
       },
-      options.session
+      { returnDocument: 'before', session: options.session, lean: true }
     );
-    const after = await Tenant.findById(tenantId).session(options.session ?? null).lean();
-    return after as ITenant;
-  }
 
-  /**
-   * Ends every session of company users who have no OTHER usable company. A person who also works
-   * for an active company keeps that access (their requests to this company are refused anyway).
-   */
-  static async revokeSessionsOfBlockedCompany(tenantId: Types.ObjectId | string, reason: string): Promise<number> {
-    const members = await Membership.find({ tenantId, status: 'active' }).select('userId').lean();
-    let revoked = 0;
-    for (const { userId } of members) {
-      const others = await Membership.find({ userId, status: 'active', tenantId: { $ne: tenantId } }).populate<{ tenantId: ITenant }>('tenantId', 'lifecycle infra status trial').lean();
-      const usable = others.some((m) => m.tenantId && [...ACCESS_STATES, ...NOT_READY_STATES].includes(currentState(m.tenantId)));
-      if (!usable) revoked += await SessionService.revokeAll(userId, reason);
+  // Read the current state, then move only if it is still that state (compare-and-set). If another
+  // action changed it in between, read again (at most 3 times) and re-check the rules.
+  let before = null;
+  for (let attempt = 0; attempt < 3 && !before; attempt++) {
+    const current = await Tenant.findById(tenantId).select('lifecycle.state').session(options.session ?? null).lean();
+    if (!current) throw ApiError.notFound('Client not found.');
+    const state = current.lifecycle?.state as LifecycleState | undefined;
+    if (!state) {
+      // A client created before the lifecycle existed: store its derived lifecycle first.
+      const raw = await Tenant.collection.findOne({ _id: new Types.ObjectId(String(tenantId)), 'lifecycle.state': { $exists: false } }, { session: options.session });
+      if (raw) {
+        const derived = lifecycleOf(raw as never);
+        await Tenant.updateOne(
+          { _id: tenantId, 'lifecycle.state': { $exists: false } },
+          { $set: { lifecycle: { ...derived, stateChangedAt: now, history: [] } } },
+          { session: options.session, strict: false }
+        );
+      }
+      continue;
     }
-    await tenantConnections.evict(String(tenantId));
-    return revoked;
+    if (!allowed.includes(state)) break;
+    before = await apply(state, { 'lifecycle.state': state });
   }
-
-  // ---------------- Super Admin actions ----------------
-
-  static async suspend(tenantId: string, reason: string | undefined, actor: LifecycleActor) {
-    const tenant = await Tenant.findById(tenantId).lean();
-    if (!tenant) throw ApiError.notFound('Client not found.');
-    const from = currentState(tenant);
-    const updated = await TenantLifecycleService.transition(tenantId, 'SUSPENDED', {
-      actor,
-      reason: reason ?? 'Suspended by Super Admin',
-      set: { 'lifecycle.suspendedReason': reason ?? null, 'lifecycle.suspendedFromState': from },
-      action: 'tenant.suspended',
-    });
-    await TenantLifecycleService.revokeSessionsOfBlockedCompany(tenantId, 'TENANT_SUSPENDED');
-    return updated;
+  if (!before) {
+    const current = await Tenant.findById(tenantId).select('lifecycle').session(options.session ?? null).lean();
+    if (!current) throw ApiError.notFound('Client not found.');
+    throw ApiError.conflict(`This client is ${lifecycleOf(current).state.replace(/_/g, ' ').toLowerCase()} and can't move to ${to.replace(/_/g, ' ').toLowerCase()}.`, 'INVALID_LIFECYCLE_TRANSITION');
   }
+  const from = (before.lifecycle?.state ?? null) as LifecycleState | null;
+  await AuditService.record(
+    {
+      actor: { kind: options.actor.kind, id: options.actor.id ?? null },
+      action: options.action ?? 'tenant.lifecycle.changed',
+      resourceType: 'Tenant',
+      resourceId: String(tenantId),
+      metadata: { from, to, reason: options.reason ?? null },
+    },
+    options.session
+  );
+  const after = await Tenant.findById(tenantId).session(options.session ?? null).lean();
+  return after as ITenant;
+};
 
-  /** Back to where the client should be now: paid plan, running trial, expired trial, or provisioning. */
-  static async reactivate(tenantId: string, actor: LifecycleActor) {
-    const tenant = await Tenant.findById(tenantId).lean();
-    if (!tenant) throw ApiError.notFound('Client not found.');
-    const lc = lifecycleOf(tenant);
-    if (lc.state !== 'SUSPENDED') throw ApiError.conflict('Only a suspended client can be reactivated.', 'INVALID_LIFECYCLE_TRANSITION');
-    const set: Record<string, unknown> = { 'lifecycle.suspendedReason': null, 'lifecycle.suspendedFromState': null };
-    let to: LifecycleState;
-    const liveSubscription = tenant.currentSubscriptionId ? await Subscription.exists({ _id: tenant.currentSubscriptionId, status: { $in: ['active', 'past_due'] } }) : null;
-    if (liveSubscription) to = 'ACTIVE_PAID';
-    else if (lc.suspendedFromState && NOT_READY_STATES.includes(lc.suspendedFromState)) to = lc.suspendedFromState;
-    else if (lc.trialEndsAt && lc.trialEndsAt.getTime() > Date.now()) to = runningTrialState(lc.trialEndsAt);
-    else if (lc.trialEndsAt) {
-      const retention = lc.retentionEndsAt ?? retentionEnd(lc.trialEndsAt);
-      set['lifecycle.retentionEndsAt'] = retention;
-      to = retention.getTime() <= Date.now() ? 'CLEANUP_ELIGIBLE' : 'TRIAL_EXPIRED';
-    } else to = lc.suspendedFromState ?? 'PROVISIONING';
-    return TenantLifecycleService.transition(tenantId, to, { actor, reason: 'Reactivated by Super Admin', set, action: 'tenant.reactivated' });
+/**
+ * Ends every session of company users who have no OTHER usable company. A person who also works
+ * for an active company keeps that access (their requests to this company are refused anyway).
+ */
+export const revokeSessionsOfBlockedCompany = async (tenantId: Types.ObjectId | string, reason: string): Promise<number> => {
+  const members = await Membership.find({ tenantId, status: 'active' }).select('userId').lean();
+  let revoked = 0;
+  for (const { userId } of members) {
+    const others = await Membership.find({ userId, status: 'active', tenantId: { $ne: tenantId } }).populate<{ tenantId: ITenant }>('tenantId', 'lifecycle infra status trial').lean();
+    const usable = others.some((m) => m.tenantId && [...ACCESS_STATES, ...NOT_READY_STATES].includes(currentState(m.tenantId)));
+    if (!usable) revoked += await SessionService.revokeAll(userId, reason);
   }
+  await tenantConnections.evict(String(tenantId));
+  return revoked;
+};
 
-  /** Adds days to the trial (from today or from the current end, whichever is later). Restores access. */
-  static async extendTrial(tenantId: string, days: number, actor: LifecycleActor) {
-    const tenant = await Tenant.findById(tenantId).lean();
-    if (!tenant) throw ApiError.notFound('Client not found.');
-    const lc = lifecycleOf(tenant);
-    if (!lc.trialStartedAt) throw ApiError.badRequest('The trial has not started yet: it starts when the workspace is ready.', 'TRIAL_NOT_STARTED');
-    const endsAt = new Date(Math.max(Date.now(), lc.trialEndsAt?.getTime() ?? 0) + days * DAY_MS);
-    const set: Record<string, unknown> = { 'lifecycle.trialEndsAt': endsAt, 'lifecycle.retentionEndsAt': null, 'lifecycle.expiringNoticeAt': null };
-    // A client that never had trial quotas (created before they existed) gets them now.
-    if (!tenant.entitlements || tenant.entitlements.source === 'none') set.entitlements = trialEntitlements();
-    return TenantLifecycleService.transition(tenantId, runningTrialState(endsAt), {
-      actor,
-      from: ['ACTIVE_TRIAL', 'TRIAL_EXPIRING', 'TRIAL_EXPIRED', 'CLEANUP_ELIGIBLE'],
-      reason: `Trial extended by ${days} day(s)`,
-      set,
-      action: 'tenant.trial.extended',
-    });
-  }
-}
+// ---------------- Super Admin actions ----------------
+
+export const suspend = async (tenantId: string, reason: string | undefined, actor: LifecycleActor) => {
+  const tenant = await Tenant.findById(tenantId).lean();
+  if (!tenant) throw ApiError.notFound('Client not found.');
+  const from = currentState(tenant);
+  const updated = await transition(tenantId, 'SUSPENDED', {
+    actor,
+    reason: reason ?? 'Suspended by Super Admin',
+    set: { 'lifecycle.suspendedReason': reason ?? null, 'lifecycle.suspendedFromState': from },
+    action: 'tenant.suspended',
+  });
+  await revokeSessionsOfBlockedCompany(tenantId, 'TENANT_SUSPENDED');
+  return updated;
+};
+
+/** Back to where the client should be now: paid plan, running trial, expired trial, or provisioning. */
+export const reactivate = async (tenantId: string, actor: LifecycleActor) => {
+  const tenant = await Tenant.findById(tenantId).lean();
+  if (!tenant) throw ApiError.notFound('Client not found.');
+  const lc = lifecycleOf(tenant);
+  if (lc.state !== 'SUSPENDED') throw ApiError.conflict('Only a suspended client can be reactivated.', 'INVALID_LIFECYCLE_TRANSITION');
+  const set: Record<string, unknown> = { 'lifecycle.suspendedReason': null, 'lifecycle.suspendedFromState': null };
+  let to: LifecycleState;
+  const liveSubscription = tenant.currentSubscriptionId ? await Subscription.exists({ _id: tenant.currentSubscriptionId, status: { $in: ['active', 'past_due'] } }) : null;
+  if (liveSubscription) to = 'ACTIVE_PAID';
+  else if (lc.suspendedFromState && NOT_READY_STATES.includes(lc.suspendedFromState)) to = lc.suspendedFromState;
+  else if (lc.trialEndsAt && lc.trialEndsAt.getTime() > Date.now()) to = runningTrialState(lc.trialEndsAt);
+  else if (lc.trialEndsAt) {
+    const retention = lc.retentionEndsAt ?? retentionEnd(lc.trialEndsAt);
+    set['lifecycle.retentionEndsAt'] = retention;
+    to = retention.getTime() <= Date.now() ? 'CLEANUP_ELIGIBLE' : 'TRIAL_EXPIRED';
+  } else to = lc.suspendedFromState ?? 'PROVISIONING';
+  return transition(tenantId, to, { actor, reason: 'Reactivated by Super Admin', set, action: 'tenant.reactivated' });
+};
+
+/** Adds days to the trial (from today or from the current end, whichever is later). Restores access. */
+export const extendTrial = async (tenantId: string, days: number, actor: LifecycleActor) => {
+  const tenant = await Tenant.findById(tenantId).lean();
+  if (!tenant) throw ApiError.notFound('Client not found.');
+  const lc = lifecycleOf(tenant);
+  if (!lc.trialStartedAt) throw ApiError.badRequest('The trial has not started yet: it starts when the workspace is ready.', 'TRIAL_NOT_STARTED');
+  const endsAt = new Date(Math.max(Date.now(), lc.trialEndsAt?.getTime() ?? 0) + days * DAY_MS);
+  const set: Record<string, unknown> = { 'lifecycle.trialEndsAt': endsAt, 'lifecycle.retentionEndsAt': null, 'lifecycle.expiringNoticeAt': null };
+  // A client that never had trial quotas (created before they existed) gets them now.
+  if (!tenant.entitlements || tenant.entitlements.source === 'none') set.entitlements = trialEntitlements();
+  return transition(tenantId, runningTrialState(endsAt), {
+    actor,
+    from: ['ACTIVE_TRIAL', 'TRIAL_EXPIRING', 'TRIAL_EXPIRED', 'CLEANUP_ELIGIBLE'],
+    reason: `Trial extended by ${days} day(s)`,
+    set,
+    action: 'tenant.trial.extended',
+  });
+};

@@ -24,14 +24,14 @@ import { User, IUser } from '../users/user.model.js';
 import { Membership } from '../memberships/membership.model.js';
 import { TenantRole } from '../memberships/roles.js';
 import { Tenant, ITenant, UsageKey, LIMIT_FOR } from './tenant.model.js';
-import { BillingService } from '../billing/billing.service.js';
+import * as BillingService from '../billing/billing.service.js';
 import { escapeRegex } from '../../../core/validation/common.js';
 import { ListTenantsQuery, AssignPlanBody } from './tenant.validation.js';
 import { TenantInfraStatus } from '../atlas/atlasRegistry.shared.js';
 import { LifecycleState, effectiveState, trialDaysLeft } from './tenantLifecycle.js';
 import { lifecycleOf, runningTrialState, trialEnd, trialEntitlements } from './tenantLifecycle.service.js';
-import { AuditService } from '../audit/audit.service.js';
-import { WorkerHealth } from '../workers/workerHealth.js';
+import * as AuditService from '../audit/audit.service.js';
+import * as WorkerHealth from '../workers/workerHealth.js';
 
 export interface CreateTenantInput {
   tenantName: string;
@@ -92,248 +92,246 @@ export const initialState = (provisioned: boolean, now = new Date(), trialDays =
   };
 };
 
-export class TenantService {
-  /**
-   * Seed script and tests: a client on the shared database with its trial running, its owner user
-   * (if new, with their own password) and the owner membership, all in one transaction.
-   */
-  static async createTenantWithOwner(input: CreateTenantInput): Promise<CreateTenantResult> {
-    const email = input.owner.email.toLowerCase().trim();
-    const trialDays = input.trialDays ?? env.TRIAL_DAYS;
+/**
+ * Seed script and tests: a client on the shared database with its trial running, its owner user
+ * (if new, with their own password) and the owner membership, all in one transaction.
+ */
+export const createTenantWithOwner = async (input: CreateTenantInput): Promise<CreateTenantResult> => {
+  const email = input.owner.email.toLowerCase().trim();
+  const trialDays = input.trialDays ?? env.TRIAL_DAYS;
 
-    return withTransaction(async (session) => {
-      let owner = await User.findOne({ email }).session(session);
+  return withTransaction(async (session) => {
+    let owner = await User.findOne({ email }).session(session);
 
-      if (input.enforceSingleTrial) {
-        if (owner?.trialUsed) {
-          throw ApiError.conflict('A free trial has already been used with this email.', 'TRIAL_ALREADY_USED');
-        }
-        if (input.gstNumber && (await Tenant.exists({ 'contact.gstNumber': input.gstNumber.toUpperCase() }).session(session))) {
-          throw ApiError.conflict('A free trial has already been used for this GST number.', 'TRIAL_ALREADY_USED');
-        }
+    if (input.enforceSingleTrial) {
+      if (owner?.trialUsed) {
+        throw ApiError.conflict('A free trial has already been used with this email.', 'TRIAL_ALREADY_USED');
       }
-
-      if (!owner) {
-        [owner] = await User.create([{ name: input.owner.name, email, phone: input.owner.phone, password: input.owner.password }], { session });
-      } else if (owner.isSuperAdmin) {
-        throw ApiError.badRequest('A super admin account cannot own a client.');
+      if (input.gstNumber && (await Tenant.exists({ 'contact.gstNumber': input.gstNumber.toUpperCase() }).session(session))) {
+        throw ApiError.conflict('A free trial has already been used for this GST number.', 'TRIAL_ALREADY_USED');
       }
+    }
 
-      const now = new Date();
-      const [tenant] = await Tenant.create(
-        [
-          {
-            name: input.tenantName,
-            slug: await uniqueSlug(input.tenantName, session),
-            ownerUserId: owner._id,
-            ...initialState(false, now, trialDays),
-            origin: 'seed',
-            limits: { maxUsers: env.TRIAL_MAX_USERS, maxCustomers: env.TRIAL_MAX_CUSTOMERS },
-            usage: { users: 1, customers: 0 },
-            contact: { phone: input.phone, gstNumber: input.gstNumber },
-            createdBy: input.createdBy ?? owner._id,
-          },
-        ],
-        { session }
-      );
+    if (!owner) {
+      [owner] = await User.create([{ name: input.owner.name, email, phone: input.owner.phone, password: input.owner.password }], { session });
+    } else if (owner.isSuperAdmin) {
+      throw ApiError.badRequest('A super admin account cannot own a client.');
+    }
 
-      await Membership.create([{ userId: owner._id, tenantId: tenant._id, role: TenantRole.OWNER, status: 'active', joinedAt: now }], { session });
-
-      owner.trialUsed = true;
-      await owner.save({ session });
-
-      return { tenant: tenant.toObject() as ITenant, owner };
-    });
-  }
-
-  /** Super Admin: creates the client only. The owner is invited (see tenantOnboarding.service.ts). */
-  static async createTenantShell(input: { companyName: string; phone?: string; gstNumber?: string; trialDays?: number }, createdBy: Types.ObjectId): Promise<ITenant> {
     const now = new Date();
-    const tenant = await Tenant.create({
-      name: input.companyName,
-      slug: await uniqueSlug(input.companyName),
-      ownerUserId: null,
-      ...initialState(env.PROVISIONING_MODE !== 'off', now, input.trialDays ?? env.TRIAL_DAYS),
-      origin: 'superadmin',
-      limits: { maxUsers: env.TRIAL_MAX_USERS, maxCustomers: env.TRIAL_MAX_CUSTOMERS },
-      usage: { users: 0, customers: 0 },
-      contact: { phone: input.phone, gstNumber: input.gstNumber },
-      createdBy,
-    });
-    return tenant.toObject() as ITenant;
-  }
+    const [tenant] = await Tenant.create(
+      [
+        {
+          name: input.tenantName,
+          slug: await uniqueSlug(input.tenantName, session),
+          ownerUserId: owner._id,
+          ...initialState(false, now, trialDays),
+          origin: 'seed',
+          limits: { maxUsers: env.TRIAL_MAX_USERS, maxCustomers: env.TRIAL_MAX_CUSTOMERS },
+          usage: { users: 1, customers: 0 },
+          contact: { phone: input.phone, gstNumber: input.gstNumber },
+          createdBy: input.createdBy ?? owner._id,
+        },
+      ],
+      { session }
+    );
 
-  /** Safe shape for the frontend. Infrastructure details are reduced to the workspace state. */
-  static toPublic(tenant: ITenant) {
-    const lc = lifecycleOf(tenant);
-    const e = tenant.entitlements;
-    const allowance = (a?: { assigned: number | null; used: number }) =>
-      a ? { assigned: a.assigned, used: a.used, remaining: a.assigned === null ? null : Math.max(0, a.assigned - a.used) } : { assigned: 0, used: 0, remaining: 0 };
-    return {
-      id: tenant._id.toString(),
-      name: tenant.name,
-      slug: tenant.slug,
-      lifecycleState: effectiveState(lc),
+    await Membership.create([{ userId: owner._id, tenantId: tenant._id, role: TenantRole.OWNER, status: 'active', joinedAt: now }], { session });
+
+    owner.trialUsed = true;
+    await owner.save({ session });
+
+    return { tenant: tenant.toObject() as ITenant, owner };
+  });
+};
+
+/** Super Admin: creates the client only. The owner is invited (see tenantOnboarding.service.ts). */
+export const createTenantShell = async (input: { companyName: string; phone?: string; gstNumber?: string; trialDays?: number }, createdBy: Types.ObjectId): Promise<ITenant> => {
+  const now = new Date();
+  const tenant = await Tenant.create({
+    name: input.companyName,
+    slug: await uniqueSlug(input.companyName),
+    ownerUserId: null,
+    ...initialState(env.PROVISIONING_MODE !== 'off', now, input.trialDays ?? env.TRIAL_DAYS),
+    origin: 'superadmin',
+    limits: { maxUsers: env.TRIAL_MAX_USERS, maxCustomers: env.TRIAL_MAX_CUSTOMERS },
+    usage: { users: 0, customers: 0 },
+    contact: { phone: input.phone, gstNumber: input.gstNumber },
+    createdBy,
+  });
+  return tenant.toObject() as ITenant;
+};
+
+/** Safe shape for the frontend. Infrastructure details are reduced to the workspace state. */
+export const toPublic = (tenant: ITenant) => {
+  const lc = lifecycleOf(tenant);
+  const e = tenant.entitlements;
+  const allowance = (a?: { assigned: number | null; used: number }) =>
+    a ? { assigned: a.assigned, used: a.used, remaining: a.assigned === null ? null : Math.max(0, a.assigned - a.used) } : { assigned: 0, used: 0, remaining: 0 };
+  return {
+    id: tenant._id.toString(),
+    name: tenant.name,
+    slug: tenant.slug,
+    lifecycleState: effectiveState(lc),
+    trialStartedAt: lc.trialStartedAt ?? null,
+    trialEndsAt: lc.trialEndsAt ?? null,
+    trialDaysLeft: trialDaysLeft(lc),
+    currentPlanId: tenant.currentPlanId ?? null,
+    limits: tenant.limits,
+    usage: tenant.usage,
+    entitlements: { source: e?.source ?? 'none', policies: allowance(e?.policies), aiCredits: allowance(e?.aiCredits) },
+    settings: tenant.settings,
+    workspaceStatus: tenant.infra?.status ?? 'LEGACY_SHARED',
+  };
+};
+
+/**
+ * Atomically reserves `amount` units of a plan limit (e.g. one more customer).
+ * Check and increment happen in one update, so two parallel requests can't both pass.
+ */
+export const consumeQuota = async (tenantId: Types.ObjectId, key: UsageKey, amount = 1, session?: ClientSession): Promise<void> => {
+  const limitField = `limits.${LIMIT_FOR[key]}`;
+  const usageField = `usage.${key}`;
+  const updated = await Tenant.findOneAndUpdate(
+    {
+      _id: tenantId,
+      $or: [{ [limitField]: null }, { $expr: { $lte: [{ $add: [`$${usageField}`, amount] }, `$${limitField}`] } }],
+    },
+    { $inc: { [usageField]: amount } },
+    { returnDocument: 'after', session }
+  );
+  if (!updated) {
+    throw ApiError.forbidden(`Your plan's ${key} limit has been reached. Upgrade to add more.`, 'PLAN_LIMIT_REACHED');
+  }
+};
+
+export const releaseQuota = async (tenantId: Types.ObjectId, key: UsageKey, amount = 1, session?: ClientSession): Promise<void> => {
+  await Tenant.updateOne({ _id: tenantId, [`usage.${key}`]: { $gte: amount } }, { $inc: { [`usage.${key}`]: -amount } }, { session });
+};
+
+// ---------------- Super admin operations ----------------
+
+const findOrFail = async (id: string) => {
+  if (!Types.ObjectId.isValid(id)) throw ApiError.badRequest('Invalid client id.');
+  const tenant = await Tenant.findById(id);
+  if (!tenant) throw ApiError.notFound('Client not found.');
+  return tenant;
+};
+
+export const list = async (q: ListTenantsQuery) => {
+  const filter: Record<string, unknown> = {};
+  if (q.state) filter['lifecycle.state'] = q.state;
+  if (q.search) {
+    const rx = new RegExp(escapeRegex(q.search.trim()), 'i');
+    filter.$or = [{ name: rx }, { slug: rx }];
+  }
+  const [tenants, total] = await Promise.all([
+    Tenant.find(filter)
+      .populate('ownerUserId', 'name email phone')
+      .populate('currentPlanId', 'name code')
+      .sort({ createdAt: -1 })
+      .skip((q.page - 1) * q.limit)
+      .limit(q.limit)
+      .lean(),
+    Tenant.countDocuments(filter),
+  ]);
+  return {
+    tenants: tenants.map((t) => {
+      const pub = toPublic(t as ITenant);
+      return {
+        ...t,
+        lifecycleState: pub.lifecycleState,
+        trialStartedAt: pub.trialStartedAt,
+        trialEndsAt: pub.trialEndsAt,
+        trialDaysLeft: pub.trialDaysLeft,
+        retentionEndsAt: lifecycleOf(t as ITenant).retentionEndsAt ?? null,
+        entitlements: pub.entitlements,
+        workspaceStatus: pub.workspaceStatus,
+      };
+    }),
+    total,
+    page: q.page,
+    limit: q.limit,
+    totalPages: Math.ceil(total / q.limit),
+  };
+};
+
+/** Customers created during the trial, read from wherever the tenant's data lives (null if unavailable). */
+const countCustomersDuringTrial = async (tenant: ITenant, cutoff: Date): Promise<number | null> => {
+  try {
+    const status = tenant.infra?.status ?? 'LEGACY_SHARED';
+    if (status !== 'READY' && status !== 'LEGACY_SHARED') return 0;
+    const models = status === 'READY' ? await tenantConnections.getTenantModels(tenant) : legacyModels();
+    return await runWithContext({ tenantId: tenant._id }, async () => await models.Customer.countDocuments({ createdAt: { $lt: cutoff } }));
+  } catch {
+    return null;
+  }
+};
+
+/** Full client view: lifecycle, allowances, owner, members, billing and trial activity. */
+export const detail = async (id: string) => {
+  const tenant = await findOrFail(id);
+  const plain = tenant.toObject() as ITenant;
+  const lc = lifecycleOf(plain);
+  const pub = toPublic(plain);
+  const [owner, members, billing, customersDuringTrial, worker] = await Promise.all([
+    tenant.populate('ownerUserId', 'name email phone lastLoginAt').then((t) => t.ownerUserId),
+    Membership.find({ tenantId: tenant._id }).populate('userId', 'name email lastLoginAt').lean(),
+    BillingService.listForTenant(tenant._id),
+    countCustomersDuringTrial(plain, lc.convertedAt ?? new Date()),
+    WorkerHealth.liveProvisioningWorker(),
+  ]);
+  return {
+    tenant: { ...plain, lifecycleState: pub.lifecycleState, entitlements: pub.entitlements },
+    owner,
+    members,
+    lifecycle: {
+      state: pub.lifecycleState,
+      storedState: lc.state,
       trialStartedAt: lc.trialStartedAt ?? null,
       trialEndsAt: lc.trialEndsAt ?? null,
-      trialDaysLeft: trialDaysLeft(lc),
-      currentPlanId: tenant.currentPlanId ?? null,
-      limits: tenant.limits,
-      usage: tenant.usage,
-      entitlements: { source: e?.source ?? 'none', policies: allowance(e?.policies), aiCredits: allowance(e?.aiCredits) },
-      settings: tenant.settings,
-      workspaceStatus: tenant.infra?.status ?? 'LEGACY_SHARED',
-    };
-  }
+      trialDaysLeft: pub.trialDaysLeft,
+      retentionEndsAt: lc.retentionEndsAt ?? null,
+      convertedAt: lc.convertedAt ?? null,
+      suspendedReason: lc.suspendedReason ?? null,
+      deletion: plain.lifecycle?.deletion ? { ...plain.lifecycle.deletion, memberUserIds: undefined } : null,
+      // Whether a background worker is running right now (deletions are processed only by it).
+      deletionWorker: { available: Boolean(worker), lastSeenAt: worker?.beatAt ?? null },
+      history: [...(lc.history ?? [])].reverse().slice(0, 50),
+    },
+    trialSummary: { customersCreatedDuringTrial: customersDuringTrial },
+    ...billing,
+  };
+};
 
-  /**
-   * Atomically reserves `amount` units of a plan limit (e.g. one more customer).
-   * Check and increment happen in one update, so two parallel requests can't both pass.
-   */
-  static async consumeQuota(tenantId: Types.ObjectId, key: UsageKey, amount = 1, session?: ClientSession): Promise<void> {
-    const limitField = `limits.${LIMIT_FOR[key]}`;
-    const usageField = `usage.${key}`;
-    const updated = await Tenant.findOneAndUpdate(
-      {
-        _id: tenantId,
-        $or: [{ [limitField]: null }, { $expr: { $lte: [{ $add: [`$${usageField}`, amount] }, `$${limitField}`] } }],
-      },
-      { $inc: { [usageField]: amount } },
-      { returnDocument: 'after', session }
-    );
-    if (!updated) {
-      throw ApiError.forbidden(`Your plan's ${key} limit has been reached. Upgrade to add more.`, 'PLAN_LIMIT_REACHED');
-    }
-  }
+/** The client's audit entries for Super Admin, newest first, with the acting user's name. */
+export const auditTrail = async (id: string, category: 'deletion' | 'all', limit = 100) => {
+  const tenant = await Tenant.findById(id).select('_id').lean();
+  if (!tenant) throw ApiError.notFound('Client not found.');
+  const entries = await AuditService.listForResource('Tenant', tenant._id.toString(), limit, category === 'deletion' ? ['tenant.deletion.', 'tenant.deleted'] : undefined);
+  const userIds = [...new Set(entries.filter((e) => e.actor?.kind === 'user' && e.actor.id && Types.ObjectId.isValid(e.actor.id)).map((e) => e.actor.id!))];
+  const users = userIds.length ? await User.find({ _id: { $in: userIds } }).select('name email').lean() : [];
+  const names = new Map(users.map((u) => [u._id.toString(), u.name]));
+  return entries.map((e) => ({
+    id: e._id.toString(),
+    action: e.action,
+    at: e.at,
+    actor: { kind: e.actor?.kind ?? 'system', id: e.actor?.id ?? null, name: e.actor?.id ? names.get(e.actor.id) ?? null : null },
+    metadata: e.metadata ?? {},
+  }));
+};
 
-  static async releaseQuota(tenantId: Types.ObjectId, key: UsageKey, amount = 1, session?: ClientSession): Promise<void> {
-    await Tenant.updateOne({ _id: tenantId, [`usage.${key}`]: { $gte: amount } }, { $inc: { [`usage.${key}`]: -amount } }, { session });
-  }
-
-  // ---------------- Super admin operations ----------------
-
-  private static async findOrFail(id: string) {
-    if (!Types.ObjectId.isValid(id)) throw ApiError.badRequest('Invalid client id.');
-    const tenant = await Tenant.findById(id);
-    if (!tenant) throw ApiError.notFound('Client not found.');
-    return tenant;
-  }
-
-  static async list(q: ListTenantsQuery) {
-    const filter: Record<string, unknown> = {};
-    if (q.state) filter['lifecycle.state'] = q.state;
-    if (q.search) {
-      const rx = new RegExp(escapeRegex(q.search.trim()), 'i');
-      filter.$or = [{ name: rx }, { slug: rx }];
-    }
-    const [tenants, total] = await Promise.all([
-      Tenant.find(filter)
-        .populate('ownerUserId', 'name email phone')
-        .populate('currentPlanId', 'name code')
-        .sort({ createdAt: -1 })
-        .skip((q.page - 1) * q.limit)
-        .limit(q.limit)
-        .lean(),
-      Tenant.countDocuments(filter),
-    ]);
-    return {
-      tenants: tenants.map((t) => {
-        const pub = TenantService.toPublic(t as ITenant);
-        return {
-          ...t,
-          lifecycleState: pub.lifecycleState,
-          trialStartedAt: pub.trialStartedAt,
-          trialEndsAt: pub.trialEndsAt,
-          trialDaysLeft: pub.trialDaysLeft,
-          retentionEndsAt: lifecycleOf(t as ITenant).retentionEndsAt ?? null,
-          entitlements: pub.entitlements,
-          workspaceStatus: pub.workspaceStatus,
-        };
-      }),
-      total,
-      page: q.page,
-      limit: q.limit,
-      totalPages: Math.ceil(total / q.limit),
-    };
-  }
-
-  /** Customers created during the trial, read from wherever the tenant's data lives (null if unavailable). */
-  private static async customersDuringTrial(tenant: ITenant, cutoff: Date): Promise<number | null> {
-    try {
-      const status = tenant.infra?.status ?? 'LEGACY_SHARED';
-      if (status !== 'READY' && status !== 'LEGACY_SHARED') return 0;
-      const models = status === 'READY' ? await tenantConnections.getTenantModels(tenant) : legacyModels();
-      return await runWithContext({ tenantId: tenant._id }, async () => await models.Customer.countDocuments({ createdAt: { $lt: cutoff } }));
-    } catch {
-      return null;
-    }
-  }
-
-  /** Full client view: lifecycle, allowances, owner, members, billing and trial activity. */
-  static async detail(id: string) {
-    const tenant = await TenantService.findOrFail(id);
-    const plain = tenant.toObject() as ITenant;
-    const lc = lifecycleOf(plain);
-    const pub = TenantService.toPublic(plain);
-    const [owner, members, billing, customersDuringTrial, worker] = await Promise.all([
-      tenant.populate('ownerUserId', 'name email phone lastLoginAt').then((t) => t.ownerUserId),
-      Membership.find({ tenantId: tenant._id }).populate('userId', 'name email lastLoginAt').lean(),
-      BillingService.listForTenant(tenant._id),
-      TenantService.customersDuringTrial(plain, lc.convertedAt ?? new Date()),
-      WorkerHealth.liveProvisioningWorker(),
-    ]);
-    return {
-      tenant: { ...plain, lifecycleState: pub.lifecycleState, entitlements: pub.entitlements },
-      owner,
-      members,
-      lifecycle: {
-        state: pub.lifecycleState,
-        storedState: lc.state,
-        trialStartedAt: lc.trialStartedAt ?? null,
-        trialEndsAt: lc.trialEndsAt ?? null,
-        trialDaysLeft: pub.trialDaysLeft,
-        retentionEndsAt: lc.retentionEndsAt ?? null,
-        convertedAt: lc.convertedAt ?? null,
-        suspendedReason: lc.suspendedReason ?? null,
-        deletion: plain.lifecycle?.deletion ? { ...plain.lifecycle.deletion, memberUserIds: undefined } : null,
-        // Whether a background worker is running right now (deletions are processed only by it).
-        deletionWorker: { available: Boolean(worker), lastSeenAt: worker?.beatAt ?? null },
-        history: [...(lc.history ?? [])].reverse().slice(0, 50),
-      },
-      trialSummary: { customersCreatedDuringTrial: customersDuringTrial },
-      ...billing,
-    };
-  }
-
-  /** The client's audit entries for Super Admin, newest first, with the acting user's name. */
-  static async auditTrail(id: string, category: 'deletion' | 'all', limit = 100) {
-    const tenant = await Tenant.findById(id).select('_id').lean();
-    if (!tenant) throw ApiError.notFound('Client not found.');
-    const entries = await AuditService.listForResource('Tenant', tenant._id.toString(), limit, category === 'deletion' ? ['tenant.deletion.', 'tenant.deleted'] : undefined);
-    const userIds = [...new Set(entries.filter((e) => e.actor?.kind === 'user' && e.actor.id && Types.ObjectId.isValid(e.actor.id)).map((e) => e.actor.id!))];
-    const users = userIds.length ? await User.find({ _id: { $in: userIds } }).select('name email').lean() : [];
-    const names = new Map(users.map((u) => [u._id.toString(), u.name]));
-    return entries.map((e) => ({
-      id: e._id.toString(),
-      action: e.action,
-      at: e.at,
-      actor: { kind: e.actor?.kind ?? 'system', id: e.actor?.id ?? null, name: e.actor?.id ? names.get(e.actor.id) ?? null : null },
-      metadata: e.metadata ?? {},
-    }));
-  }
-
-  static async assignPlan(id: string, input: AssignPlanBody, actorId: Types.ObjectId) {
-    const tenant = await TenantService.findOrFail(id);
-    return BillingService.activatePlan({
-      tenantId: tenant._id,
-      planId: input.planId,
-      gateway: 'manual',
-      periods: input.periods,
-      payment:
-        input.amountInPaise !== undefined
-          ? { amountInPaise: input.amountInPaise, note: input.note ?? 'Manual payment recorded by super admin' }
-          : undefined,
-      actorId,
-    });
-  }
-}
+export const assignPlan = async (id: string, input: AssignPlanBody, actorId: Types.ObjectId) => {
+  const tenant = await findOrFail(id);
+  return BillingService.activatePlan({
+    tenantId: tenant._id,
+    planId: input.planId,
+    gateway: 'manual',
+    periods: input.periods,
+    payment:
+      input.amountInPaise !== undefined
+        ? { amountInPaise: input.amountInPaise, note: input.note ?? 'Manual payment recorded by super admin' }
+        : undefined,
+    actorId,
+  });
+};

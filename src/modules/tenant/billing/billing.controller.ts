@@ -6,14 +6,12 @@
  */
 import { Request, Response } from 'express';
 import { ApiResponse } from '../../../core/http/apiResponse.js';
-import { BillingService } from '../../platform/billing/billing.service.js';
+import * as BillingService from '../../platform/billing/billing.service.js';
 
-export class TenantBillingController {
-  static overview = async (req: Request, res: Response): Promise<void> => {
-    ApiResponse.success(res, 'Billing overview', await BillingService.getOverview(req.tenant!));
-  };
+export const overview = async (req: Request, res: Response): Promise<void> => {
+  ApiResponse.success(res, 'Billing overview', await BillingService.getOverview(req.tenant!));
+};
 
-  static history = async (req: Request, res: Response): Promise<void> => {
-    ApiResponse.success(res, 'Billing history', await BillingService.listForTenant(req.tenant!._id));
-  };
-}
+export const history = async (req: Request, res: Response): Promise<void> => {
+  ApiResponse.success(res, 'Billing history', await BillingService.listForTenant(req.tenant!._id));
+};

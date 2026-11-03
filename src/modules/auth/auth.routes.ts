@@ -11,7 +11,8 @@ import { authRateLimiter, registrationLookupLimiter, registrationStartLimiter } 
 import { csrfGuard } from '../../core/middlewares/csrf.middleware.js';
 import { authenticate, requirePlatformAllowPasswordChange } from '../../core/middlewares/authenticate.middleware.js';
 import { tenantContext } from '../../core/middlewares/tenantContext.middleware.js';
-import { AuthController, PlatformAuthController } from './auth.controller.js';
+import * as AuthController from './auth.controller.js';
+import * as PlatformAuthController from './platformAuth.controller.js';
 import {
   loginSchema,
   registerStartSchema,

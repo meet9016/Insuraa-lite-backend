@@ -14,7 +14,7 @@ import { ApiError } from '../http/apiError.js';
 import { verifyAccessToken, TokenScope } from '../auth/jwt.js';
 import { runAsPlatform } from '../context/requestContext.js';
 import { User } from '../../modules/platform/users/user.model.js';
-import { SessionService } from '../../modules/platform/sessions/session.service.js';
+import * as SessionService from '../../modules/platform/sessions/session.service.js';
 
 export interface AuthenticateOptions {
   /** Let users who must change their password through (password change, /me, logout). */

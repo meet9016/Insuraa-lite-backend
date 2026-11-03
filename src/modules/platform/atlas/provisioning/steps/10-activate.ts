@@ -9,10 +9,11 @@
  */
 import { env } from '../../../../../config/env.js';
 import { tenantConnections } from '../../../../../core/db/tenantConnections.js';
-import { EmailService } from '../../../email/email.service.js';
+import * as EmailService from '../../../email/email.service.js';
 import { User } from '../../../users/user.model.js';
 import { Tenant } from '../../../tenants/tenant.model.js';
-import { TenantLifecycleService, lifecycleOf, runningTrialState, trialEnd, trialEntitlements } from '../../../tenants/tenantLifecycle.service.js';
+import * as TenantLifecycleService from '../../../tenants/tenantLifecycle.service.js';
+import { lifecycleOf, runningTrialState, trialEnd, trialEntitlements } from '../../../tenants/tenantLifecycle.service.js';
 import { ProvisioningError } from '../errors.js';
 import { DONE, JobDoc, StepResult } from '../helpers.js';
 

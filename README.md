@@ -95,6 +95,10 @@ tests/
 Each feature folder follows the same split: `*.routes.ts` (URLs + middleware only),
 `*.controller.ts` (HTTP in/out), `*.service.ts` (business rules + database),
 `*.model.ts` (schema + indexes), `*.validation.ts` (Zod schemas).
+Controllers and services export named functions and are imported as namespaces
+(`import * as ClaimService from './claim.service.js'`); classes are kept only for errors and for
+objects with real state or a lifecycle. Details, tenant vs platform models and the list of classes:
+[CONVENTIONS.md](CONVENTIONS.md).
 
 ## API layout
 
@@ -147,7 +151,7 @@ Each feature folder follows the same split: `*.routes.ts` (URLs + middleware onl
 | `npm run tenants:migrate` | Copies a shared-database client's data into its own database after provisioning |
 | `npm run tenants:audit-shared` | Read-only: is any client or row still on the shared collections? |
 | `npm run credentials:rotate` | Re-encrypts stored credentials with a new key |
-| `npm run make <name>` | Generate a tenant module |
+| `npm run make <name>` | Generate a tenant module (model, validation, service, controller, routes), register its schema in `core/db/tenantModels.ts` and mount it at `/api/v1/app/<name>s` |
 | `npm test` | All suites below (5–10 minutes) |
 | `npm run test:unit` | Services, provisioning, lifecycle, registration, deletion, refresh, Atlas client guards |
 | `npm run test:integration` | Tenant isolation, background jobs |

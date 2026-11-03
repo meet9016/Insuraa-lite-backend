@@ -25,7 +25,7 @@ const tenantB: CredentialContext = { ownerId: '665f1c2a9b1e8a0087654321', purpos
 let rs: MongoMemoryReplSet;
 let CredentialCipher: typeof CipherType;
 let Credential: typeof import('../../src/modules/platform/credentials/credential.model.js').Credential;
-let CredentialService: typeof import('../../src/modules/platform/credentials/credential.service.js').CredentialService;
+let CredentialService: typeof import('../../src/modules/platform/credentials/credential.service.js');
 let getCredentialCipher: typeof import('../../src/core/crypto/credentialKeys.js').getCredentialCipher;
 
 before(async () => {
@@ -37,7 +37,7 @@ before(async () => {
   process.env.CREDENTIAL_ENCRYPTION_KEY_VERSION = '1';
   ({ CredentialCipher } = await import('../../src/core/crypto/credentialCipher.js'));
   ({ Credential } = await import('../../src/modules/platform/credentials/credential.model.js'));
-  ({ CredentialService } = await import('../../src/modules/platform/credentials/credential.service.js'));
+  CredentialService = await import('../../src/modules/platform/credentials/credential.service.js');
   ({ getCredentialCipher } = await import('../../src/core/crypto/credentialKeys.js'));
   await mongoose.connect(process.env.PLATFORM_MONGODB_URI!);
   await Credential.syncIndexes();

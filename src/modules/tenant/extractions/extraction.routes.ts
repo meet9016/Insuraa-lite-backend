@@ -14,7 +14,7 @@ import { Router } from 'express';
 import rateLimit from 'express-rate-limit';
 import { asyncHandler } from '../../../core/http/asyncHandler.js';
 import { requirePermission } from '../../../core/middlewares/tenantContext.middleware.js';
-import { ExtractionController } from './extraction.controller.js';
+import * as ExtractionController from './extraction.controller.js';
 import { receivePdf } from './upload.middleware.js';
 
 const uploadLimiter = rateLimit({

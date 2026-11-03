@@ -17,7 +17,7 @@
  */
 import { Types } from 'mongoose';
 import { env } from '../../../../config/env.js';
-import { AuditService } from '../../audit/audit.service.js';
+import * as AuditService from '../../audit/audit.service.js';
 import { Tenant } from '../../tenants/tenant.model.js';
 import { provisioningBlockReason } from '../../tenants/tenantLifecycle.js';
 import { currentState } from '../../tenants/tenantLifecycle.service.js';

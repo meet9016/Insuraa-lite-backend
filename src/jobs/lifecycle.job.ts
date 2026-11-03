@@ -25,13 +25,14 @@ import { Tenant, ITenant } from '../modules/platform/tenants/tenant.model.js';
 import { Subscription } from '../modules/platform/billing/subscription.model.js';
 import { Membership } from '../modules/platform/memberships/membership.model.js';
 import { User } from '../modules/platform/users/user.model.js';
-import { EmailService } from '../modules/platform/email/email.service.js';
+import * as EmailService from '../modules/platform/email/email.service.js';
 import { EmailTemplate } from '../modules/platform/email/email.templates.js';
 import { LifecycleState } from '../modules/platform/tenants/tenantLifecycle.js';
-import { TenantLifecycleService, retentionEnd } from '../modules/platform/tenants/tenantLifecycle.service.js';
+import * as TenantLifecycleService from '../modules/platform/tenants/tenantLifecycle.service.js';
+import { retentionEnd } from '../modules/platform/tenants/tenantLifecycle.service.js';
 import { Registration } from '../modules/platform/registrations/registration.model.js';
 import { ProvisioningJob } from '../modules/platform/atlas/provisioningJob.model.js';
-import { ProvisioningService } from '../modules/platform/atlas/provisioning.service.js';
+import * as ProvisioningService from '../modules/platform/atlas/provisioning.service.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const GRACE_DAYS = 7;

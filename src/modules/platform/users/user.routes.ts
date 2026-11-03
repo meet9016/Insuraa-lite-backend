@@ -4,7 +4,7 @@
 import { Router } from 'express';
 import { asyncHandler } from '../../../core/http/asyncHandler.js';
 import { validate } from '../../../core/middlewares/validate.middleware.js';
-import { UserController } from './user.controller.js';
+import * as UserController from './user.controller.js';
 import { listUsersQuery, updateUserStatusSchema, resetPasswordSchema } from './user.validation.js';
 
 const router = Router();

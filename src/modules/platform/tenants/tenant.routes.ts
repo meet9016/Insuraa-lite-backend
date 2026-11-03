@@ -7,7 +7,7 @@
 import { Router } from 'express';
 import { asyncHandler } from '../../../core/http/asyncHandler.js';
 import { validate } from '../../../core/middlewares/validate.middleware.js';
-import { TenantController } from './tenant.controller.js';
+import * as TenantController from './tenant.controller.js';
 import {
   listTenantsQuery,
   createTenantSchema,

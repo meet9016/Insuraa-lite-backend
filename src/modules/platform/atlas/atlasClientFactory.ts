@@ -19,9 +19,9 @@ import { env } from '../../../config/env.js';
 import { PROTECTED_ATLAS_ORG_IDS } from '../../../config/env.schema.js';
 import { AtlasClient } from './atlasClient.js';
 import { AtlasOrganization, IAtlasOrganization, organizationCredentialOwner } from './atlasOrganization.model.js';
-import { AtlasRegistryService } from './atlasRegistry.service.js';
-import { CredentialService } from '../credentials/credential.service.js';
-import { AuditService } from '../audit/audit.service.js';
+import * as AtlasRegistryService from './atlasRegistry.service.js';
+import * as CredentialService from '../credentials/credential.service.js';
+import * as AuditService from '../audit/audit.service.js';
 
 type Factory = (org: Pick<IAtlasOrganization, '_id' | 'atlasOrgId' | 'serviceAccountClientId'>) => Promise<AtlasClient>;
 

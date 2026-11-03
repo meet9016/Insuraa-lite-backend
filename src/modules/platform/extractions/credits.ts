@@ -10,8 +10,8 @@
  */
 import { ClientSession, Types } from 'mongoose';
 import { withTransaction } from '../../../core/db/transaction.js';
-import { AuditService } from '../audit/audit.service.js';
-import { EntitlementService } from '../tenants/entitlements.service.js';
+import * as AuditService from '../audit/audit.service.js';
+import * as EntitlementService from '../tenants/entitlements.service.js';
 import { AiCreditLedger } from './aiCreditLedger.model.js';
 import { ExtractionJob } from './extractionJob.model.js';
 

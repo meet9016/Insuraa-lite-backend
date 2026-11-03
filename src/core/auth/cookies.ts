@@ -6,7 +6,7 @@
 import { CookieOptions, Request, Response } from 'express';
 import { env } from '../../config/env.js';
 import { TokenScope } from './jwt.js';
-import { SessionService } from '../../modules/platform/sessions/session.service.js';
+import * as SessionService from '../../modules/platform/sessions/session.service.js';
 
 export const REFRESH_COOKIE: Record<TokenScope, { name: string; path: string }> = {
   tenant: { name: 'insuraa_rt', path: '/api/v1/auth' },

@@ -26,9 +26,9 @@ let superAdmin: Types.ObjectId;
 let seq = 0;
 const m = {} as {
   Tenant: typeof import('../../src/modules/platform/tenants/tenant.model.js').Tenant;
-  TenantService: typeof import('../../src/modules/platform/tenants/tenant.service.js').TenantService;
-  Deletion: typeof import('../../src/modules/platform/tenants/tenantDeletion.service.js').TenantDeletionService;
-  ProvisioningService: typeof import('../../src/modules/platform/atlas/provisioning.service.js').ProvisioningService;
+  TenantService: typeof import('../../src/modules/platform/tenants/tenant.service.js');
+  Deletion: typeof import('../../src/modules/platform/tenants/tenantDeletion.service.js');
+  ProvisioningService: typeof import('../../src/modules/platform/atlas/provisioning.service.js');
   ProvisioningWorker: typeof import('../../src/jobs/provisioning.worker.js').ProvisioningWorker;
   ProvisioningJob: typeof import('../../src/modules/platform/atlas/provisioningJob.model.js').ProvisioningJob;
   AtlasProject: typeof import('../../src/modules/platform/atlas/atlasProject.model.js').AtlasProject;
@@ -48,15 +48,16 @@ const m = {} as {
   WorkerHeartbeat: typeof import('../../src/modules/platform/workers/workerHeartbeat.model.js').WorkerHeartbeat;
   helpers: typeof import('../../src/modules/platform/atlas/provisioning/helpers.js');
   removeAtlasResources: typeof import('../../src/modules/platform/atlas/provisioning/atlasRemoval.js').removeAtlasResources;
-  SessionService: typeof import('../../src/modules/platform/sessions/session.service.js').SessionService;
+  SessionService: typeof import('../../src/modules/platform/sessions/session.service.js');
   Session: typeof import('../../src/modules/platform/sessions/session.model.js').Session;
   env: typeof import('../../src/config/env.js').env;
 };
 let heartbeat: NodeJS.Timeout | undefined;
 /** A worker that is "running" (its heartbeat is fresh), as when the server runs with RUN_JOBS=true. */
-const workerRunning = () => {
+const workerRunning = async () => {
   const w = new m.ProvisioningWorker();
-  void w.beat();
+  // Wait for the first heartbeat, so the next check already sees a running worker.
+  await w.beat();
   heartbeat = setInterval(() => void w.beat(), 2000);
   heartbeat.unref();
 };
@@ -116,9 +117,9 @@ before(async () => {
     ATLAS_HTTP_TIMEOUT_MS: '3000',
   });
   m.Tenant = (await import('../../src/modules/platform/tenants/tenant.model.js')).Tenant;
-  m.TenantService = (await import('../../src/modules/platform/tenants/tenant.service.js')).TenantService;
-  m.Deletion = (await import('../../src/modules/platform/tenants/tenantDeletion.service.js')).TenantDeletionService;
-  m.ProvisioningService = (await import('../../src/modules/platform/atlas/provisioning.service.js')).ProvisioningService;
+  m.TenantService = await import('../../src/modules/platform/tenants/tenant.service.js');
+  m.Deletion = await import('../../src/modules/platform/tenants/tenantDeletion.service.js');
+  m.ProvisioningService = await import('../../src/modules/platform/atlas/provisioning.service.js');
   m.ProvisioningWorker = (await import('../../src/jobs/provisioning.worker.js')).ProvisioningWorker;
   m.ProvisioningJob = (await import('../../src/modules/platform/atlas/provisioningJob.model.js')).ProvisioningJob;
   m.AtlasProject = (await import('../../src/modules/platform/atlas/atlasProject.model.js')).AtlasProject;
@@ -137,7 +138,7 @@ before(async () => {
   m.WorkerHeartbeat = (await import('../../src/modules/platform/workers/workerHeartbeat.model.js')).WorkerHeartbeat;
   m.helpers = await import('../../src/modules/platform/atlas/provisioning/helpers.js');
   m.removeAtlasResources = (await import('../../src/modules/platform/atlas/provisioning/atlasRemoval.js')).removeAtlasResources;
-  m.SessionService = (await import('../../src/modules/platform/sessions/session.service.js')).SessionService;
+  m.SessionService = await import('../../src/modules/platform/sessions/session.service.js');
   m.Session = (await import('../../src/modules/platform/sessions/session.model.js')).Session;
   m.env = (await import('../../src/config/env.js')).env;
   await import('../../src/modules/platform/models.js');
@@ -145,7 +146,7 @@ before(async () => {
   for (const name of mongoose.modelNames()) await mongoose.model(name).syncIndexes();
   await m.ensureEnvOrganization();
   superAdmin = (await m.User.create({ name: 'SA', email: 'sa@del.test', password: 'password123', isSuperAdmin: true }))._id;
-  workerRunning();
+  await workerRunning();
 });
 
 after(async () => {
@@ -391,7 +392,7 @@ test('#2 no running worker: deletion refused, state and sessions unchanged (RUN_
     }
   } finally {
     await m.WorkerHeartbeat.deleteMany({});
-    workerRunning();
+    await workerRunning();
   }
   // With a worker running: accepted, and the worker completes it (also a deletion accepted above).
   assert.equal((await m.TenantService.detail(tenant._id.toString())).lifecycle.deletionWorker.available, true);

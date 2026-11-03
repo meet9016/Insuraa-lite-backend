@@ -60,5 +60,6 @@ export const assignPlanSchema = z.object({
 });
 
 export type ListTenantsQuery = z.infer<typeof listTenantsQuery>;
+export type TenantAuditQuery = z.infer<typeof tenantAuditQuery>;
 export type CreateTenantBody = z.infer<typeof createTenantSchema>;
 export type AssignPlanBody = z.infer<typeof assignPlanSchema>;

@@ -8,7 +8,7 @@ import { Router } from 'express';
 import { asyncHandler } from '../../../core/http/asyncHandler.js';
 import { validate } from '../../../core/middlewares/validate.middleware.js';
 import { requirePermission } from '../../../core/middlewares/tenantContext.middleware.js';
-import { TeamController } from './team.controller.js';
+import * as TeamController from './team.controller.js';
 import { inviteMemberSchema, changeRoleSchema, updatePermissionsSchema } from './team.validation.js';
 
 const router = Router();

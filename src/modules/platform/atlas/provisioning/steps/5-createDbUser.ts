@@ -6,7 +6,7 @@
  * User already exists (earlier attempt) -> its password is set to the stored one.
  */
 import crypto from 'node:crypto';
-import { CredentialService } from '../../../credentials/credential.service.js';
+import * as CredentialService from '../../../credentials/credential.service.js';
 import { AtlasApiError } from '../../atlasClient.js';
 import { AtlasProject } from '../../atlasProject.model.js';
 import { ProvisioningError } from '../errors.js';

@@ -30,9 +30,9 @@ let rs: MongoMemoryReplSet;
 let mock: MockAtlas;
 
 type Mods = {
-  TenantService: typeof import('../../src/modules/platform/tenants/tenant.service.js').TenantService;
+  TenantService: typeof import('../../src/modules/platform/tenants/tenant.service.js');
   Tenant: typeof import('../../src/modules/platform/tenants/tenant.model.js').Tenant;
-  ProvisioningService: typeof import('../../src/modules/platform/atlas/provisioning.service.js').ProvisioningService;
+  ProvisioningService: typeof import('../../src/modules/platform/atlas/provisioning.service.js');
   ProvisioningWorker: typeof import('../../src/jobs/provisioning.worker.js').ProvisioningWorker;
   ProvisioningJob: typeof import('../../src/modules/platform/atlas/provisioningJob.model.js').ProvisioningJob;
   AtlasProject: typeof import('../../src/modules/platform/atlas/atlasProject.model.js').AtlasProject;
@@ -45,9 +45,9 @@ type Mods = {
   AuditLog: typeof import('../../src/modules/platform/audit/auditLog.model.js').AuditLog;
   User: typeof import('../../src/modules/platform/users/user.model.js').User;
   AtlasOrganization: typeof import('../../src/modules/platform/atlas/atlasOrganization.model.js').AtlasOrganization;
-  AtlasRegistryService: typeof import('../../src/modules/platform/atlas/atlasRegistry.service.js').AtlasRegistryService;
-  TenantOnboardingService: typeof import('../../src/modules/platform/tenants/tenantOnboarding.service.js').TenantOnboardingService;
-  AuthService: typeof import('../../src/modules/auth/auth.service.js').AuthService;
+  AtlasRegistryService: typeof import('../../src/modules/platform/atlas/atlasRegistry.service.js');
+  TenantOnboardingService: typeof import('../../src/modules/platform/tenants/tenantOnboarding.service.js');
+  AuthService: typeof import('../../src/modules/auth/auth.service.js');
   env: typeof import('../../src/config/env.js').env;
 };
 const m = {} as Mods;
@@ -95,9 +95,9 @@ before(async () => {
     PROVISIONING_CAPACITY_RETRY_MS: '200',
     ATLAS_HTTP_TIMEOUT_MS: '3000',
   });
-  m.TenantService = (await import('../../src/modules/platform/tenants/tenant.service.js')).TenantService;
+  m.TenantService = await import('../../src/modules/platform/tenants/tenant.service.js');
   m.Tenant = (await import('../../src/modules/platform/tenants/tenant.model.js')).Tenant;
-  m.ProvisioningService = (await import('../../src/modules/platform/atlas/provisioning.service.js')).ProvisioningService;
+  m.ProvisioningService = await import('../../src/modules/platform/atlas/provisioning.service.js');
   m.ProvisioningWorker = (await import('../../src/jobs/provisioning.worker.js')).ProvisioningWorker;
   m.ProvisioningJob = (await import('../../src/modules/platform/atlas/provisioningJob.model.js')).ProvisioningJob;
   m.AtlasProject = (await import('../../src/modules/platform/atlas/atlasProject.model.js')).AtlasProject;
@@ -109,9 +109,9 @@ before(async () => {
   m.AuditLog = (await import('../../src/modules/platform/audit/auditLog.model.js')).AuditLog;
   m.User = (await import('../../src/modules/platform/users/user.model.js')).User;
   m.AtlasOrganization = (await import('../../src/modules/platform/atlas/atlasOrganization.model.js')).AtlasOrganization;
-  m.AtlasRegistryService = (await import('../../src/modules/platform/atlas/atlasRegistry.service.js')).AtlasRegistryService;
-  m.TenantOnboardingService = (await import('../../src/modules/platform/tenants/tenantOnboarding.service.js')).TenantOnboardingService;
-  m.AuthService = (await import('../../src/modules/auth/auth.service.js')).AuthService;
+  m.AtlasRegistryService = await import('../../src/modules/platform/atlas/atlasRegistry.service.js');
+  m.TenantOnboardingService = await import('../../src/modules/platform/tenants/tenantOnboarding.service.js');
+  m.AuthService = await import('../../src/modules/auth/auth.service.js');
   m.env = (await import('../../src/config/env.js')).env;
   await import('../../src/modules/platform/models.js');
   await mongoose.connect(process.env.PLATFORM_MONGODB_URI!);

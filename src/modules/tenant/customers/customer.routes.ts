@@ -6,7 +6,7 @@ import { Router } from 'express';
 import { asyncHandler } from '../../../core/http/asyncHandler.js';
 import { validate } from '../../../core/middlewares/validate.middleware.js';
 import { requirePermission } from '../../../core/middlewares/tenantContext.middleware.js';
-import { CustomerController } from './customer.controller.js';
+import * as CustomerController from './customer.controller.js';
 import { createCustomerSchema, updateCustomerSchema, listCustomersQuerySchema } from './customer.validation.js';
 
 const router = Router();

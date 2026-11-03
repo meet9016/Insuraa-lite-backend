@@ -26,19 +26,17 @@
 import { Types } from 'mongoose';
 import { env } from '../../../config/env.js';
 import { ApiError } from '../../../core/http/apiError.js';
-import { AuditService } from '../audit/audit.service.js';
+import * as AuditService from '../audit/audit.service.js';
 import { IAuditLog } from '../audit/auditLog.model.js';
 import { User } from '../users/user.model.js';
 import { Tenant } from '../tenants/tenant.model.js';
 import { provisioningBlockReason } from '../tenants/tenantLifecycle.js';
 import { currentState } from '../tenants/tenantLifecycle.service.js';
-import { RegistrationService } from '../registrations/registration.service.js';
+import * as RegistrationService from '../registrations/registration.service.js';
 import { ProvisioningJob } from './provisioningJob.model.js';
-import { AtlasRegistryService } from './atlasRegistry.service.js';
+import * as AtlasRegistryService from './atlasRegistry.service.js';
 import { ACTIVE_CLEANUP_STATUSES } from './atlasRegistry.shared.js';
 import { ACTIVE_JOB_STATUSES, nudgeWorker, setTenantInfraStatus, stopIdleJobs, syncProvisioningLifecycle } from './provisioning/helpers.js';
-import { runJob } from './provisioning/runJob.js';
-import { requestCleanup, runCleanup } from './provisioning/cleanup.js';
 
 // Used elsewhere (server.ts, migration, Super Admin views, tests).
 export { provisioningNames, projectOwnership, setProvisioningNudge } from './provisioning/helpers.js';
@@ -69,73 +67,71 @@ const findJob = async (jobId: string) => {
   return job;
 };
 
-export class ProvisioningService {
-  /** Opens (or returns) the client's provisioning job. Super Admin or its completed registration. Safe to call twice. */
-  static async requestProvisioning(tenantId: Types.ObjectId, actor: IAuditLog['actor']) {
-    if (env.PROVISIONING_MODE === 'off') throw ApiError.badRequest('Provisioning is turned off (PROVISIONING_MODE=off).');
-    await assertMayProvision(actor, tenantId);
-    const tenant = await assertProvisionable(tenantId);
-    if (tenant.infra?.status === 'READY') throw ApiError.conflict('This client is already provisioned.', 'ALREADY_PROVISIONED');
+/** Opens (or returns) the client's provisioning job. Super Admin or its completed registration. Safe to call twice. */
+export const requestProvisioning = async (tenantId: Types.ObjectId, actor: IAuditLog['actor']) => {
+  if (env.PROVISIONING_MODE === 'off') throw ApiError.badRequest('Provisioning is turned off (PROVISIONING_MODE=off).');
+  await assertMayProvision(actor, tenantId);
+  const tenant = await assertProvisionable(tenantId);
+  if (tenant.infra?.status === 'READY') throw ApiError.conflict('This client is already provisioned.', 'ALREADY_PROVISIONED');
 
-    const { job, created } = await AtlasRegistryService.openProvisioningJob({ tenantId, type: 'PROVISION_TENANT', idempotencyKey: `provision-tenant-${tenantId.toString()}` });
-    if (created) {
-      // Read the state again AFTER the job exists: a deletion confirmed at the same moment is seen
-      // here (or the deletion sees this job). The job is stopped before the worker takes it.
-      const after = await Tenant.findById(tenantId).lean();
-      const late = after ? provisioningBlockReason(currentState(after)) : 'Client not found.';
-      if (late) {
-        await stopIdleJobs(tenantId, 'provisioning-request');
-        throw ApiError.conflict(late, 'PROVISIONING_NOT_ALLOWED');
-      }
-      await setTenantInfraStatus(tenantId, 'PENDING');
-      await Tenant.updateOne({ _id: tenantId }, { $set: { 'infra.lastJobId': job._id } });
-      await AuditService.record({ actor, action: 'provisioning.job.requested', resourceType: 'ProvisioningJob', resourceId: job._id.toString(), metadata: { tenantId: tenantId.toString() } });
+  const { job, created } = await AtlasRegistryService.openProvisioningJob({ tenantId, type: 'PROVISION_TENANT', idempotencyKey: `provision-tenant-${tenantId.toString()}` });
+  if (created) {
+    // Read the state again AFTER the job exists: a deletion confirmed at the same moment is seen
+    // here (or the deletion sees this job). The job is stopped before the worker takes it.
+    const after = await Tenant.findById(tenantId).lean();
+    const late = after ? provisioningBlockReason(currentState(after)) : 'Client not found.';
+    if (late) {
+      await stopIdleJobs(tenantId, 'provisioning-request');
+      throw ApiError.conflict(late, 'PROVISIONING_NOT_ALLOWED');
     }
-    nudgeWorker();
-    return { job, created };
+    await setTenantInfraStatus(tenantId, 'PENDING');
+    await Tenant.updateOne({ _id: tenantId }, { $set: { 'infra.lastJobId': job._id } });
+    await AuditService.record({ actor, action: 'provisioning.job.requested', resourceType: 'ProvisioningJob', resourceId: job._id.toString(), metadata: { tenantId: tenantId.toString() } });
   }
+  nudgeWorker();
+  return { job, created };
+};
 
-  /** Super Admin: run a FAILED_NEEDS_REVIEW or WAITING_CAPACITY job again now (continues where it stopped). */
-  static async retry(jobId: string, actor: IAuditLog['actor']) {
-    const job = await findJob(jobId);
-    if (!['FAILED_NEEDS_REVIEW', 'WAITING_CAPACITY'].includes(job.status)) throw ApiError.badRequest('Only failed or waiting jobs can be retried.');
-    if (ACTIVE_CLEANUP_STATUSES.includes(job.cleanup?.status ?? 'NONE')) throw ApiError.conflict('Cleanup is still running for this job. Retry when it has finished.', 'CLEANUP_IN_PROGRESS');
-    await assertProvisionable(job.tenantId);
-    job.status = 'PENDING';
-    job.attempts = 0;
-    job.errorCode = null;
-    job.atlasError = null;
-    job.nextRetryAt = new Date();
-    job.lease = { owner: null, expiresAt: null };
-    job.cleanup = { status: 'NONE', step: null, attempts: 0, errorCode: null, requestedAt: null, stepStartedAt: null, nextAttemptAt: null, completedAt: null };
-    await job.save();
-    await setTenantInfraStatus(job.tenantId, 'PENDING');
-    await syncProvisioningLifecycle(job.tenantId, false, 'Provisioning retried');
-    await AuditService.record({ actor, action: 'provisioning.job.retried', resourceType: 'ProvisioningJob', resourceId: jobId });
-    nudgeWorker();
-    return job.toObject();
-  }
+/** Super Admin: run a FAILED_NEEDS_REVIEW or WAITING_CAPACITY job again now (continues where it stopped). */
+export const retry = async (jobId: string, actor: IAuditLog['actor']) => {
+  const job = await findJob(jobId);
+  if (!['FAILED_NEEDS_REVIEW', 'WAITING_CAPACITY'].includes(job.status)) throw ApiError.badRequest('Only failed or waiting jobs can be retried.');
+  if (ACTIVE_CLEANUP_STATUSES.includes(job.cleanup?.status ?? 'NONE')) throw ApiError.conflict('Cleanup is still running for this job. Retry when it has finished.', 'CLEANUP_IN_PROGRESS');
+  await assertProvisionable(job.tenantId);
+  job.status = 'PENDING';
+  job.attempts = 0;
+  job.errorCode = null;
+  job.atlasError = null;
+  job.nextRetryAt = new Date();
+  job.lease = { owner: null, expiresAt: null };
+  job.cleanup = { status: 'NONE', step: null, attempts: 0, errorCode: null, requestedAt: null, stepStartedAt: null, nextAttemptAt: null, completedAt: null };
+  await job.save();
+  await setTenantInfraStatus(job.tenantId, 'PENDING');
+  await syncProvisioningLifecycle(job.tenantId, false, 'Provisioning retried');
+  await AuditService.record({ actor, action: 'provisioning.job.retried', resourceType: 'ProvisioningJob', resourceId: jobId });
+  nudgeWorker();
+  return job.toObject();
+};
 
-  /** Super Admin: stop automatic retries and mark the job for manual review. */
-  static async markForReview(jobId: string, actor: IAuditLog['actor']) {
-    const job = await findJob(jobId);
-    if (!ACTIVE_JOB_STATUSES.includes(job.status)) throw ApiError.badRequest('Only active jobs can be marked for review.');
-    job.status = 'FAILED_NEEDS_REVIEW';
-    job.errorCode = 'MANUAL_REVIEW';
-    job.lease = { owner: null, expiresAt: null };
-    await job.save();
-    await setTenantInfraStatus(job.tenantId, 'FAILED_NEEDS_REVIEW');
-    await syncProvisioningLifecycle(job.tenantId, true, 'Provisioning marked for review');
-    await AuditService.record({ actor, action: 'provisioning.job.marked_for_review', resourceType: 'ProvisioningJob', resourceId: jobId });
-    return job.toObject();
-  }
+/** Super Admin: stop automatic retries and mark the job for manual review. */
+export const markForReview = async (jobId: string, actor: IAuditLog['actor']) => {
+  const job = await findJob(jobId);
+  if (!ACTIVE_JOB_STATUSES.includes(job.status)) throw ApiError.badRequest('Only active jobs can be marked for review.');
+  job.status = 'FAILED_NEEDS_REVIEW';
+  job.errorCode = 'MANUAL_REVIEW';
+  job.lease = { owner: null, expiresAt: null };
+  await job.save();
+  await setTenantInfraStatus(job.tenantId, 'FAILED_NEEDS_REVIEW');
+  await syncProvisioningLifecycle(job.tenantId, true, 'Provisioning marked for review');
+  await AuditService.record({ actor, action: 'provisioning.job.marked_for_review', resourceType: 'ProvisioningJob', resourceId: jobId });
+  return job.toObject();
+};
 
-  /** Super Admin: remove a failed job's Atlas resources (runs in the background; see provisioning/cleanup.ts). */
-  static cleanup = requestCleanup;
+/** Super Admin: remove a failed job's Atlas resources (runs in the background; see provisioning/cleanup.ts). */
+export { requestCleanup as cleanup } from './provisioning/cleanup.js';
 
-  /** Worker: run a claimed job (see provisioning/runJob.ts). */
-  static runJob = runJob;
+/** Worker: run a claimed job (see provisioning/runJob.ts). */
+export { runJob } from './provisioning/runJob.js';
 
-  /** Worker: run a claimed cleanup (see provisioning/cleanup.ts). */
-  static runCleanup = runCleanup;
-}
+/** Worker: run a claimed cleanup (see provisioning/cleanup.ts). */
+export { runCleanup } from './provisioning/cleanup.js';

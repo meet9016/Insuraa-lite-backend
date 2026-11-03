@@ -12,26 +12,24 @@ import { WorkerHeartbeat, IWorkerHeartbeat } from './workerHeartbeat.model.js';
 export const HEARTBEAT_EVERY_MS = () => Math.min(env.PROVISIONING_WORKER_INTERVAL_MS, 10_000);
 export const HEARTBEAT_STALE_MS = 30_000;
 
-export class WorkerHealth {
-  /** Records that this worker is alive (upsert). */
-  static async beat(workerId: string, startedAt: Date): Promise<void> {
-    await WorkerHeartbeat.updateOne(
-      { _id: workerId },
-      { $set: { role: 'provisioning', environment: env.APP_ENV, provisioningMode: env.PROVISIONING_MODE, beatAt: new Date() }, $setOnInsert: { startedAt } },
-      { upsert: true }
-    );
-  }
+/** Records that this worker is alive (upsert). */
+export const beat = async (workerId: string, startedAt: Date): Promise<void> => {
+  await WorkerHeartbeat.updateOne(
+    { _id: workerId },
+    { $set: { role: 'provisioning', environment: env.APP_ENV, provisioningMode: env.PROVISIONING_MODE, beatAt: new Date() }, $setOnInsert: { startedAt } },
+    { upsert: true }
+  );
+};
 
-  /** Removes this worker's heartbeat (it is stopping): new deletions are refused from now on. */
-  static async remove(workerId: string): Promise<void> {
-    await WorkerHeartbeat.deleteOne({ _id: workerId });
-  }
+/** Removes this worker's heartbeat (it is stopping): new deletions are refused from now on. */
+export const remove = async (workerId: string): Promise<void> => {
+  await WorkerHeartbeat.deleteOne({ _id: workerId });
+};
 
-  /** The freshest live provisioning worker of this environment, or null when none is running. */
-  static async liveProvisioningWorker(now = Date.now()): Promise<Pick<IWorkerHeartbeat, '_id' | 'beatAt' | 'provisioningMode'> | null> {
-    return WorkerHeartbeat.findOne({ role: 'provisioning', environment: env.APP_ENV, provisioningMode: { $ne: 'off' }, beatAt: { $gte: new Date(now - HEARTBEAT_STALE_MS) } })
-      .sort({ beatAt: -1 })
-      .select('_id beatAt provisioningMode')
-      .lean<Pick<IWorkerHeartbeat, '_id' | 'beatAt' | 'provisioningMode'>>();
-  }
-}
+/** The freshest live provisioning worker of this environment, or null when none is running. */
+export const liveProvisioningWorker = async (now = Date.now()): Promise<Pick<IWorkerHeartbeat, '_id' | 'beatAt' | 'provisioningMode'> | null> => {
+  return WorkerHeartbeat.findOne({ role: 'provisioning', environment: env.APP_ENV, provisioningMode: { $ne: 'off' }, beatAt: { $gte: new Date(now - HEARTBEAT_STALE_MS) } })
+    .sort({ beatAt: -1 })
+    .select('_id beatAt provisioningMode')
+    .lean<Pick<IWorkerHeartbeat, '_id' | 'beatAt' | 'provisioningMode'>>();
+};

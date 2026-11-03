@@ -14,8 +14,8 @@ import { Membership } from '../modules/platform/memberships/membership.model.js'
 import { Plan } from '../modules/platform/plans/plan.model.js';
 import { Subscription } from '../modules/platform/billing/subscription.model.js';
 import { Payment } from '../modules/platform/billing/payment.model.js';
-import { TenantService } from '../modules/platform/tenants/tenant.service.js';
-import { BillingService } from '../modules/platform/billing/billing.service.js';
+import * as TenantService from '../modules/platform/tenants/tenant.service.js';
+import * as BillingService from '../modules/platform/billing/billing.service.js';
 import { Customer } from '../modules/tenant/customers/customer.model.js';
 
 /**

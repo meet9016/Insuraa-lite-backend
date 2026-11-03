@@ -40,11 +40,11 @@ import { Membership } from '../memberships/membership.model.js';
 import { TenantRole } from '../memberships/roles.js';
 import { Tenant, ITenant } from '../tenants/tenant.model.js';
 import { initialState, uniqueSlug } from '../tenants/tenant.service.js';
-import { AuditService } from '../audit/audit.service.js';
-import { EmailService } from '../email/email.service.js';
-import { SmsService } from '../integrations/sms.service.js';
-import { GstService } from '../integrations/gst.service.js';
-import { PincodeService } from '../integrations/pincode.service.js';
+import * as AuditService from '../audit/audit.service.js';
+import * as EmailService from '../email/email.service.js';
+import * as SmsService from '../integrations/sms.service.js';
+import * as GstService from '../integrations/gst.service.js';
+import * as PincodeService from '../integrations/pincode.service.js';
 import { Registration, IRegistration } from './registration.model.js';
 import { takeQuota } from './registrationThrottle.model.js';
 
@@ -76,7 +76,7 @@ const companyWith = (field: 'contact.phone' | 'contact.gstNumber', value: string
 /** Email and SMS must both be deliverable, otherwise nobody can finish verifying. */
 const assertAvailable = () => {
   const emailOk = env.EMAIL_TRANSPORT !== 'disabled' && !(env.APP_ENV === 'production' && env.EMAIL_TRANSPORT === 'outbox');
-  if (!emailOk || !SmsService.available) {
+  if (!emailOk || !SmsService.isAvailable()) {
     throw ApiError.serviceUnavailable('Online registration is not available right now. Please contact Insuraa to open an account.', 'REGISTRATION_UNAVAILABLE');
   }
 };
@@ -95,248 +95,246 @@ const NOTICE_REASONS: Record<NonNullable<IRegistration['blockedReason']>, string
   SUPERADMIN_EMAIL: 'it belongs to an Insuraa administrator account',
 };
 
-export class RegistrationService {
-  static async start(input: RegistrationStartInput, meta: { ip?: string } = {}) {
-    assertAvailable();
-    const email = input.email.toLowerCase().trim();
-    const phone = normalizePhone(input.phone);
-    if (!/^[6-9][0-9]{9}$/.test(phone)) throw ApiError.badRequest('Enter a valid 10-digit Indian mobile number.', 'PHONE_INVALID');
-    const gstNumber = input.gstNumber?.trim() ? input.gstNumber.trim().toUpperCase() : undefined;
+export const start = async (input: RegistrationStartInput, meta: { ip?: string } = {}) => {
+  assertAvailable();
+  const email = input.email.toLowerCase().trim();
+  const phone = normalizePhone(input.phone);
+  if (!/^[6-9][0-9]{9}$/.test(phone)) throw ApiError.badRequest('Enter a valid 10-digit Indian mobile number.', 'PHONE_INVALID');
+  const gstNumber = input.gstNumber?.trim() ? input.gstNumber.trim().toUpperCase() : undefined;
 
-    // The email: looked up, but the answer is the same whatever is found (see the header).
-    const [usedTrial, user] = await Promise.all([Registration.exists({ email, status: 'COMPLETED' }), User.findOne({ email }).select('isSuperAdmin trialUsed').lean()]);
-    const blockedReason: IRegistration['blockedReason'] = user?.isSuperAdmin ? 'SUPERADMIN_EMAIL' : usedTrial || user?.trialUsed ? 'TRIAL_ALREADY_USED' : null;
-    // Hashed for every request (same work and timing whether or not the email has an account).
-    const passwordHash = await bcrypt.hash(input.password, 10);
-    if (await companyWith('contact.phone', phone)) throw duplicate('This mobile number is already registered with Insuraa.', 'PHONE_ALREADY_REGISTERED');
+  // The email: looked up, but the answer is the same whatever is found (see the header).
+  const [usedTrial, user] = await Promise.all([Registration.exists({ email, status: 'COMPLETED' }), User.findOne({ email }).select('isSuperAdmin trialUsed').lean()]);
+  const blockedReason: IRegistration['blockedReason'] = user?.isSuperAdmin ? 'SUPERADMIN_EMAIL' : usedTrial || user?.trialUsed ? 'TRIAL_ALREADY_USED' : null;
+  // Hashed for every request (same work and timing whether or not the email has an account).
+  const passwordHash = await bcrypt.hash(input.password, 10);
+  if (await companyWith('contact.phone', phone)) throw duplicate('This mobile number is already registered with Insuraa.', 'PHONE_ALREADY_REGISTERED');
 
-    let gst: IRegistration['gst'] = null;
-    if (gstNumber) {
-      if (await companyWith('contact.gstNumber', gstNumber)) throw duplicate('This GST number is already registered with Insuraa.', 'GST_ALREADY_REGISTERED');
-      if (!GstService.available) throw ApiError.serviceUnavailable('GST numbers cannot be verified right now. Leave GST empty, or try again later.', 'GST_VERIFICATION_UNAVAILABLE');
-      const result = await GstService.verify(gstNumber);
-      if (!result.valid) throw ApiError.badRequest('This GST number could not be verified. Check it and try again.', 'GST_INVALID');
-      gst = { number: gstNumber, verifiedAt: new Date(), legalName: result.legalName ?? null, formatOnly: result.formatOnly };
+  let gst: IRegistration['gst'] = null;
+  if (gstNumber) {
+    if (await companyWith('contact.gstNumber', gstNumber)) throw duplicate('This GST number is already registered with Insuraa.', 'GST_ALREADY_REGISTERED');
+    if (!GstService.isAvailable()) throw ApiError.serviceUnavailable('GST numbers cannot be verified right now. Leave GST empty, or try again later.', 'GST_VERIFICATION_UNAVAILABLE');
+    const result = await GstService.verify(gstNumber);
+    if (!result.valid) throw ApiError.badRequest('This GST number could not be verified. Check it and try again.', 'GST_INVALID');
+    gst = { number: gstNumber, verifiedAt: new Date(), legalName: result.legalName ?? null, formatOnly: result.formatOnly };
+  }
+
+  // Address: the pincode must exist and belong to the chosen state (when the lookup is reachable).
+  const address = { ...input.address, country: input.address.country?.trim() || 'India' };
+  const place = await PincodeService.lookup(address.pincode);
+  if (place === 'not_found') throw ApiError.badRequest('This pincode was not found. Check it and try again.', 'PINCODE_INVALID');
+  if (place !== 'unavailable') {
+    if (!place.places.some((p) => sameText(p.state, address.state))) {
+      throw ApiError.badRequest(`Pincode ${address.pincode} is in ${place.state}. Check the state or pincode.`, 'PINCODE_STATE_MISMATCH');
+    }
+    address.country = place.country;
+  }
+
+  // Message limits for this mobile number and email address, whatever the IP (checked last, so
+  // only a registration that will really send counts).
+  if (!(await allowMessage('sms', phone)) || !(await allowMessage('email', email))) throw tooMany();
+
+  // A new start replaces this person's earlier unfinished registrations.
+  await Registration.updateMany({ status: 'PENDING', $or: [{ email }, { phone }] }, { $set: { status: 'CANCELLED', expiresAt: new Date() } });
+
+  const registrationToken = crypto.randomBytes(32).toString('base64url');
+  const emailToken = crypto.randomBytes(32).toString('base64url');
+  const registration = await Registration.create({
+    tokenHash: sha256(registrationToken),
+    fullName: input.fullName.trim(),
+    email,
+    phone,
+    passwordHash: user ? null : passwordHash,
+    existingUserId: user?._id ?? null,
+    blockedReason,
+    companyName: input.companyName.trim(),
+    gst,
+    address,
+    emailVerification: { tokenHash: sha256(emailToken), sendCount: 1, lastSentAt: new Date() },
+    phoneVerification: { attempts: 0, sendCount: 0 },
+    ip: meta.ip ?? null,
+  });
+  const emailSent = blockedReason ? await sendNotice(registration, blockedReason) : await sendEmailLink(registration, emailToken);
+  const smsSent = await sendOtp(registration);
+  await AuditService.record({ actor: { kind: 'system', id: 'registration' }, action: 'registration.started', resourceType: 'Registration', resourceId: registration._id.toString() });
+  return {
+    registrationToken,
+    expiresAt: registration.expiresAt,
+    email: maskEmail(email),
+    phone: maskPhone(phone),
+    gstVerified: Boolean(gst),
+    emailSent,
+    smsSent,
+  };
+};
+
+const sendEmailLink = async (registration: IRegistration, emailToken: string): Promise<boolean> => {
+  const link = `${env.CLIENT_URL.replace(/\/+$/, '')}/register/verify-email?token=${encodeURIComponent(emailToken)}`;
+  const { delivered } = await EmailService.send({
+    template: 'email_verification',
+    to: registration.email,
+    data: { organizationName: registration.companyName, link },
+    related: { type: 'Registration', id: registration._id.toString() },
+  });
+  return delivered;
+};
+
+/** Tells the email address why it can't start a trial (instead of a confirmation link). */
+const sendNotice = async (registration: IRegistration, reason: NonNullable<IRegistration['blockedReason']>): Promise<boolean> => {
+  const { delivered } = await EmailService.send({
+    template: 'registration_notice',
+    to: registration.email,
+    data: { organizationName: registration.companyName, reason: NOTICE_REASONS[reason], link: `${env.CLIENT_URL.replace(/\/+$/, '')}/login` },
+    related: { type: 'Registration', id: registration._id.toString() },
+  });
+  return delivered;
+};
+
+const sendOtp = async (registration: IRegistration): Promise<boolean> => {
+  const code = crypto.randomInt(0, 1_000_000).toString().padStart(6, '0');
+  await Registration.updateOne(
+    { _id: registration._id },
+    {
+      $set: { 'phoneVerification.codeHash': otpHash(registration._id, code), 'phoneVerification.codeExpiresAt': new Date(Date.now() + OTP_TTL_MS), 'phoneVerification.attempts': 0, 'phoneVerification.lastSentAt': new Date() },
+      $inc: { 'phoneVerification.sendCount': 1 },
+    }
+  );
+  return SmsService.send(`+91${registration.phone}`, `Your Insuraa verification code is ${code}. It expires in 10 minutes. Do not share it.`, 'registration_otp');
+};
+
+/** The pending registration this browser holds, or 404 (expired, finished or unknown). */
+const load = async (registrationToken: string, extraFields = '') => {
+  const registration = await Registration.findOne({ tokenHash: sha256(registrationToken), status: 'PENDING' }).select(extraFields);
+  if (!registration || (registration.expiresAt && registration.expiresAt.getTime() <= Date.now())) {
+    throw new ApiError(404, 'This registration has expired or was already finished. Please start again.', undefined, 'REGISTRATION_NOT_FOUND');
+  }
+  return registration;
+};
+
+export const status = async (registrationToken: string) => {
+  const r = await load(registrationToken);
+  return {
+    email: maskEmail(r.email),
+    phone: maskPhone(r.phone),
+    emailVerified: Boolean(r.emailVerification.verifiedAt),
+    phoneVerified: Boolean(r.phoneVerification.verifiedAt),
+    expiresAt: r.expiresAt,
+  };
+};
+
+/** The emailed link. Works once per link; opening it again after success is harmless. */
+export const verifyEmail = async (token: string) => {
+  const registration = await Registration.findOne({ 'emailVerification.tokenHash': sha256(token), status: 'PENDING', blockedReason: null, expiresAt: { $gt: new Date() } }).lean();
+  if (!registration) throw ApiError.badRequest('This confirmation link is invalid or has expired.', 'VERIFICATION_LINK_INVALID');
+  if (!registration.emailVerification.verifiedAt) {
+    await Registration.updateOne({ _id: registration._id, 'emailVerification.verifiedAt': null }, { $set: { 'emailVerification.verifiedAt': new Date() } });
+  }
+  return { emailVerified: true, phoneVerified: Boolean(registration.phoneVerification?.verifiedAt) };
+};
+
+export const verifyPhone = async (registrationToken: string, otp: string) => {
+  const r = await load(registrationToken, '+phoneVerification.codeHash');
+  if (r.phoneVerification.verifiedAt) return { phoneVerified: true, emailVerified: Boolean(r.emailVerification.verifiedAt) };
+  if (!r.phoneVerification.codeHash || !r.phoneVerification.codeExpiresAt || r.phoneVerification.codeExpiresAt.getTime() <= Date.now()) {
+    throw ApiError.badRequest('This code has expired. Ask for a new one.', 'OTP_EXPIRED');
+  }
+  // Count the try first (atomically), so parallel guesses can't exceed the limit.
+  const counted = await Registration.findOneAndUpdate(
+    { _id: r._id, 'phoneVerification.attempts': { $lt: OTP_MAX_ATTEMPTS } },
+    { $inc: { 'phoneVerification.attempts': 1 } },
+    { returnDocument: 'after' }
+  ).lean();
+  if (!counted) throw new ApiError(429, 'Too many wrong codes. Ask for a new code.', undefined, 'OTP_LOCKED');
+  const expected = Buffer.from(r.phoneVerification.codeHash, 'hex');
+  const given = Buffer.from(otpHash(r._id, otp), 'hex');
+  if (expected.length !== given.length || !crypto.timingSafeEqual(expected, given)) {
+    const left = OTP_MAX_ATTEMPTS - counted.phoneVerification.attempts;
+    throw ApiError.badRequest(left > 0 ? `That code is not correct. ${left} attempt(s) left.` : 'That code is not correct. Ask for a new code.', 'OTP_INVALID');
+  }
+  await Registration.updateOne({ _id: r._id }, { $set: { 'phoneVerification.verifiedAt': new Date(), 'phoneVerification.codeHash': null } });
+  return { phoneVerified: true, emailVerified: Boolean(r.emailVerification.verifiedAt) };
+};
+
+export const resend = async (registrationToken: string, channel: 'email' | 'sms') => {
+  const r = await load(registrationToken, '+blockedReason');
+  const state = channel === 'email' ? r.emailVerification : r.phoneVerification;
+  if (state.verifiedAt) return { sent: false, alreadyVerified: true };
+  if (state.sendCount >= MAX_SENDS) throw new ApiError(429, 'Too many messages sent for this registration. Please start again later.', undefined, 'RESEND_LIMIT');
+  if (state.lastSentAt && Date.now() - state.lastSentAt.getTime() < RESEND_COOLDOWN_MS) throw new ApiError(429, 'Please wait a few seconds before asking again.', undefined, 'RESEND_TOO_SOON');
+  if (!(await allowMessage(channel, channel === 'sms' ? r.phone : r.email))) throw tooMany();
+  if (channel === 'sms') return { sent: await sendOtp(r), alreadyVerified: false };
+  if (r.blockedReason) {
+    // Same answer as a normal resend; the address gets the notice again, never a link.
+    await Registration.updateOne({ _id: r._id }, { $set: { 'emailVerification.lastSentAt': new Date() }, $inc: { 'emailVerification.sendCount': 1 } });
+    return { sent: await sendNotice(r, r.blockedReason), alreadyVerified: false };
+  }
+  const emailToken = crypto.randomBytes(32).toString('base64url'); // the previous link stops working
+  await Registration.updateOne({ _id: r._id }, { $set: { 'emailVerification.tokenHash': sha256(emailToken), 'emailVerification.lastSentAt': new Date() }, $inc: { 'emailVerification.sendCount': 1 } });
+  return { sent: await sendEmailLink(r, emailToken), alreadyVerified: false };
+};
+
+/**
+ * Creates the Admin account, the company and the owner membership in one transaction (only once
+ * per registration). Returns the user and company; the caller starts provisioning and signs in.
+ */
+export const complete = async (registrationToken: string): Promise<{ user: IUser; tenant: ITenant; registrationId: Types.ObjectId; provisioned: boolean }> => {
+  const r = await load(registrationToken, '+passwordHash');
+  if (r.blockedReason) throw ApiError.badRequest('Verify your email and mobile number first.', 'VERIFICATION_REQUIRED');
+  if (!r.emailVerification.verifiedAt || !r.phoneVerification.verifiedAt) {
+    throw ApiError.badRequest('Verify your email and mobile number first.', 'VERIFICATION_REQUIRED');
+  }
+  const provisioned = env.PROVISIONING_MODE !== 'off';
+  const result = await withTransaction(async (session) => {
+    const now = new Date();
+    // Only one completion per registration.
+    const claimed = await Registration.findOneAndUpdate({ _id: r._id, status: 'PENDING' }, { $set: { status: 'COMPLETED', completedAt: now, expiresAt: null } }, { session });
+    if (!claimed) throw duplicate('This registration was already completed.', 'REGISTRATION_ALREADY_COMPLETED');
+    if (await companyWith('contact.phone', r.phone).session(session)) throw duplicate('This mobile number is already registered with Insuraa.', 'PHONE_ALREADY_REGISTERED');
+    if (r.gst && (await companyWith('contact.gstNumber', r.gst.number).session(session))) throw duplicate('This GST number is already registered with Insuraa.', 'GST_ALREADY_REGISTERED');
+
+    let user: IUser;
+    if (r.existingUserId) {
+      // The existing account uses its one trial now (conditional: only if still unused).
+      const marked = await User.findOneAndUpdate({ _id: r.existingUserId, trialUsed: { $ne: true }, status: 'active' }, { $set: { trialUsed: true } }, { session, returnDocument: 'after' });
+      if (!marked) throw duplicate('A free trial has already been used with this email.', 'TRIAL_ALREADY_USED');
+      user = marked;
+    } else {
+      if (await User.exists({ email: r.email }).session(session)) throw duplicate('This email already has an account. Sign in and register again.', 'ACCOUNT_EXISTS');
+      const created = new User({ name: r.fullName, email: r.email, phone: r.phone, password: r.passwordHash, trialUsed: true });
+      created.$locals.passwordIsHash = true;
+      user = await created.save({ session });
     }
 
-    // Address: the pincode must exist and belong to the chosen state (when the lookup is reachable).
-    const address = { ...input.address, country: input.address.country?.trim() || 'India' };
-    const place = await PincodeService.lookup(address.pincode);
-    if (place === 'not_found') throw ApiError.badRequest('This pincode was not found. Check it and try again.', 'PINCODE_INVALID');
-    if (place !== 'unavailable') {
-      if (!place.places.some((p) => sameText(p.state, address.state))) {
-        throw ApiError.badRequest(`Pincode ${address.pincode} is in ${place.state}. Check the state or pincode.`, 'PINCODE_STATE_MISMATCH');
-      }
-      address.country = place.country;
-    }
-
-    // Message limits for this mobile number and email address, whatever the IP (checked last, so
-    // only a registration that will really send counts).
-    if (!(await allowMessage('sms', phone)) || !(await allowMessage('email', email))) throw tooMany();
-
-    // A new start replaces this person's earlier unfinished registrations.
-    await Registration.updateMany({ status: 'PENDING', $or: [{ email }, { phone }] }, { $set: { status: 'CANCELLED', expiresAt: new Date() } });
-
-    const registrationToken = crypto.randomBytes(32).toString('base64url');
-    const emailToken = crypto.randomBytes(32).toString('base64url');
-    const registration = await Registration.create({
-      tokenHash: sha256(registrationToken),
-      fullName: input.fullName.trim(),
-      email,
-      phone,
-      passwordHash: user ? null : passwordHash,
-      existingUserId: user?._id ?? null,
-      blockedReason,
-      companyName: input.companyName.trim(),
-      gst,
-      address,
-      emailVerification: { tokenHash: sha256(emailToken), sendCount: 1, lastSentAt: new Date() },
-      phoneVerification: { attempts: 0, sendCount: 0 },
-      ip: meta.ip ?? null,
-    });
-    const emailSent = blockedReason ? await RegistrationService.sendNotice(registration, blockedReason) : await RegistrationService.sendEmailLink(registration, emailToken);
-    const smsSent = await RegistrationService.sendOtp(registration);
-    await AuditService.record({ actor: { kind: 'system', id: 'registration' }, action: 'registration.started', resourceType: 'Registration', resourceId: registration._id.toString() });
-    return {
-      registrationToken,
-      expiresAt: registration.expiresAt,
-      email: maskEmail(email),
-      phone: maskPhone(phone),
-      gstVerified: Boolean(gst),
-      emailSent,
-      smsSent,
-    };
-  }
-
-  private static async sendEmailLink(registration: IRegistration, emailToken: string): Promise<boolean> {
-    const link = `${env.CLIENT_URL.replace(/\/+$/, '')}/register/verify-email?token=${encodeURIComponent(emailToken)}`;
-    const { delivered } = await EmailService.send({
-      template: 'email_verification',
-      to: registration.email,
-      data: { organizationName: registration.companyName, link },
-      related: { type: 'Registration', id: registration._id.toString() },
-    });
-    return delivered;
-  }
-
-  /** Tells the email address why it can't start a trial (instead of a confirmation link). */
-  private static async sendNotice(registration: IRegistration, reason: NonNullable<IRegistration['blockedReason']>): Promise<boolean> {
-    const { delivered } = await EmailService.send({
-      template: 'registration_notice',
-      to: registration.email,
-      data: { organizationName: registration.companyName, reason: NOTICE_REASONS[reason], link: `${env.CLIENT_URL.replace(/\/+$/, '')}/login` },
-      related: { type: 'Registration', id: registration._id.toString() },
-    });
-    return delivered;
-  }
-
-  private static async sendOtp(registration: IRegistration): Promise<boolean> {
-    const code = crypto.randomInt(0, 1_000_000).toString().padStart(6, '0');
-    await Registration.updateOne(
-      { _id: registration._id },
-      {
-        $set: { 'phoneVerification.codeHash': otpHash(registration._id, code), 'phoneVerification.codeExpiresAt': new Date(Date.now() + OTP_TTL_MS), 'phoneVerification.attempts': 0, 'phoneVerification.lastSentAt': new Date() },
-        $inc: { 'phoneVerification.sendCount': 1 },
-      }
+    const [tenant] = await Tenant.create(
+      [
+        {
+          name: r.companyName,
+          slug: await uniqueSlug(r.companyName, session),
+          ownerUserId: user._id,
+          ...initialState(provisioned, now),
+          origin: 'registration',
+          limits: { maxUsers: env.TRIAL_MAX_USERS, maxCustomers: env.TRIAL_MAX_CUSTOMERS },
+          usage: { users: 1, customers: 0 },
+          contact: { phone: r.phone, gstNumber: r.gst?.number, gstVerifiedAt: r.gst?.verifiedAt ?? null, address: r.address },
+          createdBy: user._id,
+        },
+      ],
+      { session }
     );
-    return SmsService.send(`+91${registration.phone}`, `Your Insuraa verification code is ${code}. It expires in 10 minutes. Do not share it.`, 'registration_otp');
-  }
+    await Membership.create([{ userId: user._id, tenantId: tenant._id, role: TenantRole.OWNER, status: 'active', joinedAt: now }], { session });
+    await Registration.updateOne({ _id: r._id }, { $set: { tenantId: tenant._id } }, { session });
+    await AuditService.record({ actor: { kind: 'user', id: user._id.toString() }, action: 'registration.completed', resourceType: 'Tenant', resourceId: tenant._id.toString(), metadata: { registrationId: r._id.toString(), provisioned } }, session);
+    return { user, tenant: tenant.toObject() as ITenant };
+  }).catch((error) => {
+    // Unique indexes close the race between two registrations for the same email/phone/GST.
+    if ((error as { code?: number }).code === 11000) throw duplicate('This email, mobile number or GST number is already registered with Insuraa.', 'ALREADY_REGISTERED');
+    throw error;
+  });
+  return { ...result, registrationId: r._id, provisioned };
+};
 
-  /** The pending registration this browser holds, or 404 (expired, finished or unknown). */
-  private static async load(registrationToken: string, extraFields = '') {
-    const registration = await Registration.findOne({ tokenHash: sha256(registrationToken), status: 'PENDING' }).select(extraFields);
-    if (!registration || (registration.expiresAt && registration.expiresAt.getTime() <= Date.now())) {
-      throw new ApiError(404, 'This registration has expired or was already finished. Please start again.', undefined, 'REGISTRATION_NOT_FOUND');
-    }
-    return registration;
-  }
-
-  static async status(registrationToken: string) {
-    const r = await RegistrationService.load(registrationToken);
-    return {
-      email: maskEmail(r.email),
-      phone: maskPhone(r.phone),
-      emailVerified: Boolean(r.emailVerification.verifiedAt),
-      phoneVerified: Boolean(r.phoneVerification.verifiedAt),
-      expiresAt: r.expiresAt,
-    };
-  }
-
-  /** The emailed link. Works once per link; opening it again after success is harmless. */
-  static async verifyEmail(token: string) {
-    const registration = await Registration.findOne({ 'emailVerification.tokenHash': sha256(token), status: 'PENDING', blockedReason: null, expiresAt: { $gt: new Date() } }).lean();
-    if (!registration) throw ApiError.badRequest('This confirmation link is invalid or has expired.', 'VERIFICATION_LINK_INVALID');
-    if (!registration.emailVerification.verifiedAt) {
-      await Registration.updateOne({ _id: registration._id, 'emailVerification.verifiedAt': null }, { $set: { 'emailVerification.verifiedAt': new Date() } });
-    }
-    return { emailVerified: true, phoneVerified: Boolean(registration.phoneVerification?.verifiedAt) };
-  }
-
-  static async verifyPhone(registrationToken: string, otp: string) {
-    const r = await RegistrationService.load(registrationToken, '+phoneVerification.codeHash');
-    if (r.phoneVerification.verifiedAt) return { phoneVerified: true, emailVerified: Boolean(r.emailVerification.verifiedAt) };
-    if (!r.phoneVerification.codeHash || !r.phoneVerification.codeExpiresAt || r.phoneVerification.codeExpiresAt.getTime() <= Date.now()) {
-      throw ApiError.badRequest('This code has expired. Ask for a new one.', 'OTP_EXPIRED');
-    }
-    // Count the try first (atomically), so parallel guesses can't exceed the limit.
-    const counted = await Registration.findOneAndUpdate(
-      { _id: r._id, 'phoneVerification.attempts': { $lt: OTP_MAX_ATTEMPTS } },
-      { $inc: { 'phoneVerification.attempts': 1 } },
-      { returnDocument: 'after' }
-    ).lean();
-    if (!counted) throw new ApiError(429, 'Too many wrong codes. Ask for a new code.', undefined, 'OTP_LOCKED');
-    const expected = Buffer.from(r.phoneVerification.codeHash, 'hex');
-    const given = Buffer.from(otpHash(r._id, otp), 'hex');
-    if (expected.length !== given.length || !crypto.timingSafeEqual(expected, given)) {
-      const left = OTP_MAX_ATTEMPTS - counted.phoneVerification.attempts;
-      throw ApiError.badRequest(left > 0 ? `That code is not correct. ${left} attempt(s) left.` : 'That code is not correct. Ask for a new code.', 'OTP_INVALID');
-    }
-    await Registration.updateOne({ _id: r._id }, { $set: { 'phoneVerification.verifiedAt': new Date(), 'phoneVerification.codeHash': null } });
-    return { phoneVerified: true, emailVerified: Boolean(r.emailVerification.verifiedAt) };
-  }
-
-  static async resend(registrationToken: string, channel: 'email' | 'sms') {
-    const r = await RegistrationService.load(registrationToken, '+blockedReason');
-    const state = channel === 'email' ? r.emailVerification : r.phoneVerification;
-    if (state.verifiedAt) return { sent: false, alreadyVerified: true };
-    if (state.sendCount >= MAX_SENDS) throw new ApiError(429, 'Too many messages sent for this registration. Please start again later.', undefined, 'RESEND_LIMIT');
-    if (state.lastSentAt && Date.now() - state.lastSentAt.getTime() < RESEND_COOLDOWN_MS) throw new ApiError(429, 'Please wait a few seconds before asking again.', undefined, 'RESEND_TOO_SOON');
-    if (!(await allowMessage(channel, channel === 'sms' ? r.phone : r.email))) throw tooMany();
-    if (channel === 'sms') return { sent: await RegistrationService.sendOtp(r), alreadyVerified: false };
-    if (r.blockedReason) {
-      // Same answer as a normal resend; the address gets the notice again, never a link.
-      await Registration.updateOne({ _id: r._id }, { $set: { 'emailVerification.lastSentAt': new Date() }, $inc: { 'emailVerification.sendCount': 1 } });
-      return { sent: await RegistrationService.sendNotice(r, r.blockedReason), alreadyVerified: false };
-    }
-    const emailToken = crypto.randomBytes(32).toString('base64url'); // the previous link stops working
-    await Registration.updateOne({ _id: r._id }, { $set: { 'emailVerification.tokenHash': sha256(emailToken), 'emailVerification.lastSentAt': new Date() }, $inc: { 'emailVerification.sendCount': 1 } });
-    return { sent: await RegistrationService.sendEmailLink(r, emailToken), alreadyVerified: false };
-  }
-
-  /**
-   * Creates the Admin account, the company and the owner membership in one transaction (only once
-   * per registration). Returns the user and company; the caller starts provisioning and signs in.
-   */
-  static async complete(registrationToken: string): Promise<{ user: IUser; tenant: ITenant; registrationId: Types.ObjectId; provisioned: boolean }> {
-    const r = await RegistrationService.load(registrationToken, '+passwordHash');
-    if (r.blockedReason) throw ApiError.badRequest('Verify your email and mobile number first.', 'VERIFICATION_REQUIRED');
-    if (!r.emailVerification.verifiedAt || !r.phoneVerification.verifiedAt) {
-      throw ApiError.badRequest('Verify your email and mobile number first.', 'VERIFICATION_REQUIRED');
-    }
-    const provisioned = env.PROVISIONING_MODE !== 'off';
-    const result = await withTransaction(async (session) => {
-      const now = new Date();
-      // Only one completion per registration.
-      const claimed = await Registration.findOneAndUpdate({ _id: r._id, status: 'PENDING' }, { $set: { status: 'COMPLETED', completedAt: now, expiresAt: null } }, { session });
-      if (!claimed) throw duplicate('This registration was already completed.', 'REGISTRATION_ALREADY_COMPLETED');
-      if (await companyWith('contact.phone', r.phone).session(session)) throw duplicate('This mobile number is already registered with Insuraa.', 'PHONE_ALREADY_REGISTERED');
-      if (r.gst && (await companyWith('contact.gstNumber', r.gst.number).session(session))) throw duplicate('This GST number is already registered with Insuraa.', 'GST_ALREADY_REGISTERED');
-
-      let user: IUser;
-      if (r.existingUserId) {
-        // The existing account uses its one trial now (conditional: only if still unused).
-        const marked = await User.findOneAndUpdate({ _id: r.existingUserId, trialUsed: { $ne: true }, status: 'active' }, { $set: { trialUsed: true } }, { session, returnDocument: 'after' });
-        if (!marked) throw duplicate('A free trial has already been used with this email.', 'TRIAL_ALREADY_USED');
-        user = marked;
-      } else {
-        if (await User.exists({ email: r.email }).session(session)) throw duplicate('This email already has an account. Sign in and register again.', 'ACCOUNT_EXISTS');
-        const created = new User({ name: r.fullName, email: r.email, phone: r.phone, password: r.passwordHash, trialUsed: true });
-        created.$locals.passwordIsHash = true;
-        user = await created.save({ session });
-      }
-
-      const [tenant] = await Tenant.create(
-        [
-          {
-            name: r.companyName,
-            slug: await uniqueSlug(r.companyName, session),
-            ownerUserId: user._id,
-            ...initialState(provisioned, now),
-            origin: 'registration',
-            limits: { maxUsers: env.TRIAL_MAX_USERS, maxCustomers: env.TRIAL_MAX_CUSTOMERS },
-            usage: { users: 1, customers: 0 },
-            contact: { phone: r.phone, gstNumber: r.gst?.number, gstVerifiedAt: r.gst?.verifiedAt ?? null, address: r.address },
-            createdBy: user._id,
-          },
-        ],
-        { session }
-      );
-      await Membership.create([{ userId: user._id, tenantId: tenant._id, role: TenantRole.OWNER, status: 'active', joinedAt: now }], { session });
-      await Registration.updateOne({ _id: r._id }, { $set: { tenantId: tenant._id } }, { session });
-      await AuditService.record({ actor: { kind: 'user', id: user._id.toString() }, action: 'registration.completed', resourceType: 'Tenant', resourceId: tenant._id.toString(), metadata: { registrationId: r._id.toString(), provisioned } }, session);
-      return { user, tenant: tenant.toObject() as ITenant };
-    }).catch((error) => {
-      // Unique indexes close the race between two registrations for the same email/phone/GST.
-      if ((error as { code?: number }).code === 11000) throw duplicate('This email, mobile number or GST number is already registered with Insuraa.', 'ALREADY_REGISTERED');
-      throw error;
-    });
-    return { ...result, registrationId: r._id, provisioned };
-  }
-
-  /** Provisioning may start for this company because its registration was completed (and verified). */
-  static async isCompletedFor(registrationId: string, tenantId: Types.ObjectId): Promise<boolean> {
-    if (!Types.ObjectId.isValid(registrationId)) return false;
-    return Boolean(await Registration.exists({ _id: registrationId, status: 'COMPLETED', tenantId }));
-  }
-}
+/** Provisioning may start for this company because its registration was completed (and verified). */
+export const isCompletedFor = async (registrationId: string, tenantId: Types.ObjectId): Promise<boolean> => {
+  if (!Types.ObjectId.isValid(registrationId)) return false;
+  return Boolean(await Registration.exists({ _id: registrationId, status: 'COMPLETED', tenantId }));
+};
 

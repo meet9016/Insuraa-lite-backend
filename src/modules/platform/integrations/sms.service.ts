@@ -48,19 +48,16 @@ export const setSmsTransport = (next: SmsTransport): void => {
   transport = next;
 };
 
-export class SmsService {
-  static get available(): boolean {
-    return transport.available;
-  }
+/** Whether SMS can be sent right now (the configured transport is available). */
+export const isAvailable = (): boolean => transport.available;
 
-  /** Sends one SMS; returns false (and logs only the outcome) when it could not be delivered. */
-  static async send(to: string, text: string, purpose: OutgoingSms['purpose']): Promise<boolean> {
-    try {
-      await transport.send({ to, text, purpose, sentAt: new Date() });
-      return true;
-    } catch {
-      console.warn(`📱 SMS (${purpose}) could not be sent via ${transport.name}.`);
-      return false;
-    }
+/** Sends one SMS; returns false (and logs only the outcome) when it could not be delivered. */
+export const send = async (to: string, text: string, purpose: OutgoingSms['purpose']): Promise<boolean> => {
+  try {
+    await transport.send({ to, text, purpose, sentAt: new Date() });
+    return true;
+  } catch {
+    console.warn(`📱 SMS (${purpose}) could not be sent via ${transport.name}.`);
+    return false;
   }
-}
+};

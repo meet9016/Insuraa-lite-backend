@@ -19,7 +19,7 @@
  */
 import { Types } from 'mongoose';
 import { tenantConnections } from '../../../../core/db/tenantConnections.js';
-import { CredentialService } from '../../credentials/credential.service.js';
+import * as CredentialService from '../../credentials/credential.service.js';
 import { Tenant } from '../../tenants/tenant.model.js';
 import { AtlasApiError } from '../atlasClient.js';
 import { AtlasProject } from '../atlasProject.model.js';

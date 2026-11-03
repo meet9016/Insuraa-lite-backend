@@ -13,7 +13,7 @@
 import { Types } from 'mongoose';
 import { env } from '../../../../config/env.js';
 import { ApiError } from '../../../../core/http/apiError.js';
-import { AuditService } from '../../audit/audit.service.js';
+import * as AuditService from '../../audit/audit.service.js';
 import { IAuditLog } from '../../audit/auditLog.model.js';
 import { Tenant } from '../../tenants/tenant.model.js';
 import { ProvisioningJob } from '../provisioningJob.model.js';

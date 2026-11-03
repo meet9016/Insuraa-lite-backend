@@ -16,14 +16,12 @@ export interface AuditEntryInput {
   metadata?: Record<string, unknown>;
 }
 
-export class AuditService {
-  static async record(entry: AuditEntryInput, session?: ClientSession): Promise<IAuditLog> {
-    const [doc] = await AuditLog.create([{ ...entry, metadata: entry.metadata ?? {} }], { session });
-    return doc.toObject() as IAuditLog;
-  }
+export const record = async (entry: AuditEntryInput, session?: ClientSession): Promise<IAuditLog> => {
+  const [doc] = await AuditLog.create([{ ...entry, metadata: entry.metadata ?? {} }], { session });
+  return doc.toObject() as IAuditLog;
+};
 
-  static async listForResource(resourceType: IAuditLog['resourceType'], resourceId: string, limit = 50, actionPrefixes?: string[]) {
-    const actions = actionPrefixes?.length ? { action: { $in: actionPrefixes.map((p) => new RegExp(`^${p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`)) } } : {};
-    return AuditLog.find({ resourceType, resourceId, ...actions }).sort({ at: -1, _id: -1 }).limit(Math.min(limit, 200)).lean();
-  }
-}
+export const listForResource = async (resourceType: IAuditLog['resourceType'], resourceId: string, limit = 50, actionPrefixes?: string[]) => {
+  const actions = actionPrefixes?.length ? { action: { $in: actionPrefixes.map((p) => new RegExp(`^${p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`)) } } : {};
+  return AuditLog.find({ resourceType, resourceId, ...actions }).sort({ at: -1, _id: -1 }).limit(Math.min(limit, 200)).lean();
+};

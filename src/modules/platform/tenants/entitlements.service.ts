@@ -29,38 +29,36 @@ const MESSAGES: Record<AllowanceKey, { message: string; code: string }> = {
   aiCredits: { message: 'You have no AI credits left. Contact Insuraa to add more.', code: 'AI_CREDITS_EXHAUSTED' },
 };
 
-export class EntitlementService {
-  /** Takes `amount` from the allowance, or throws 403 POLICY_QUOTA_EXCEEDED / AI_CREDITS_EXHAUSTED. */
-  static async consume(tenantId: Types.ObjectId | string, key: AllowanceKey, amount = 1, session?: ClientSession): Promise<{ used: number; assigned: number | null }> {
-    if (!Number.isInteger(amount) || amount < 1) throw ApiError.badRequest('Invalid amount.');
-    const assigned = `entitlements.${key}.assigned`;
-    const used = `entitlements.${key}.used`;
-    const updated = await Tenant.findOneAndUpdate(
-      { _id: tenantId, 'entitlements.source': { $in: ['trial', 'subscription'] }, $or: [{ [assigned]: { $type: 'null' } }, { $expr: { $lte: [{ $add: [{ $ifNull: [`$${used}`, 0] }, amount] }, { $ifNull: [`$${assigned}`, 0] }] } }] },
-      { $inc: { [used]: amount } },
-      { returnDocument: 'after', session, projection: { entitlements: 1 } }
-    ).lean();
-    if (!updated) {
-      const tenant = await Tenant.findById(tenantId).select('entitlements lifecycle status trial infra').session(session ?? null).lean();
-      const notSet = tenant && (!tenant.entitlements?.source || tenant.entitlements.source === 'none');
-      if (notSet) {
-        if (lifecycleOf(tenant).state === 'ACTIVE_PAID') return { used: 0, assigned: null };
-        console.warn(`⚠️ Client ${String(tenantId)} has no stored allowances (created before they existed). Run: npm run tenants:migrate-lifecycle`);
-        throw ApiError.forbidden("Your company's allowances have not been set up yet. Contact Insuraa support.", 'ENTITLEMENTS_NOT_SET');
-      }
-      throw ApiError.forbidden(MESSAGES[key].message, MESSAGES[key].code);
+/** Takes `amount` from the allowance, or throws 403 POLICY_QUOTA_EXCEEDED / AI_CREDITS_EXHAUSTED. */
+export const consume = async (tenantId: Types.ObjectId | string, key: AllowanceKey, amount = 1, session?: ClientSession): Promise<{ used: number; assigned: number | null }> => {
+  if (!Number.isInteger(amount) || amount < 1) throw ApiError.badRequest('Invalid amount.');
+  const assigned = `entitlements.${key}.assigned`;
+  const used = `entitlements.${key}.used`;
+  const updated = await Tenant.findOneAndUpdate(
+    { _id: tenantId, 'entitlements.source': { $in: ['trial', 'subscription'] }, $or: [{ [assigned]: { $type: 'null' } }, { $expr: { $lte: [{ $add: [{ $ifNull: [`$${used}`, 0] }, amount] }, { $ifNull: [`$${assigned}`, 0] }] } }] },
+    { $inc: { [used]: amount } },
+    { returnDocument: 'after', session, projection: { entitlements: 1 } }
+  ).lean();
+  if (!updated) {
+    const tenant = await Tenant.findById(tenantId).select('entitlements lifecycle status trial infra').session(session ?? null).lean();
+    const notSet = tenant && (!tenant.entitlements?.source || tenant.entitlements.source === 'none');
+    if (notSet) {
+      if (lifecycleOf(tenant).state === 'ACTIVE_PAID') return { used: 0, assigned: null };
+      console.warn(`⚠️ Client ${String(tenantId)} has no stored allowances (created before they existed). Run: npm run tenants:migrate-lifecycle`);
+      throw ApiError.forbidden("Your company's allowances have not been set up yet. Contact Insuraa support.", 'ENTITLEMENTS_NOT_SET');
     }
-    const a = updated.entitlements[key];
-    return { used: a.used, assigned: a.assigned };
+    throw ApiError.forbidden(MESSAGES[key].message, MESSAGES[key].code);
   }
+  const a = updated.entitlements[key];
+  return { used: a.used, assigned: a.assigned };
+};
 
-  /** Gives back what consume() took, ONLY when the action it paid for did not happen. */
-  static async release(tenantId: Types.ObjectId | string, key: AllowanceKey, amount = 1, session?: ClientSession): Promise<void> {
-    await Tenant.updateOne({ _id: tenantId, [`entitlements.${key}.used`]: { $gte: amount } }, { $inc: { [`entitlements.${key}.used`]: -amount } }, { session });
-  }
+/** Gives back what consume() took, ONLY when the action it paid for did not happen. */
+export const release = async (tenantId: Types.ObjectId | string, key: AllowanceKey, amount = 1, session?: ClientSession): Promise<void> => {
+  await Tenant.updateOne({ _id: tenantId, [`entitlements.${key}.used`]: { $gte: amount } }, { $inc: { [`entitlements.${key}.used`]: -amount } }, { session });
+};
 
-  /** For the AI features (not built yet): spends credits or refuses. */
-  static consumeAiCredits(tenantId: Types.ObjectId | string, amount = 1) {
-    return EntitlementService.consume(tenantId, 'aiCredits', amount);
-  }
-}
+/** For the AI features (not built yet): spends credits or refuses. */
+export const consumeAiCredits = (tenantId: Types.ObjectId | string, amount = 1) => {
+  return consume(tenantId, 'aiCredits', amount);
+};

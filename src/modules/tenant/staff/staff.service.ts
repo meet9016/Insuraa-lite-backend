@@ -19,49 +19,47 @@ const members = async (userId?: string) => {
   return Membership.find(filter).populate<{ userId: IUser }>('userId', 'name email').sort({ createdAt: 1 }).lean();
 };
 
-export class StaffService {
-  static async list() {
-    const rows = await members();
-    const profiles = await tenantModels()
-      .StaffProfile.find({ userId: { $in: rows.map((m) => m.userId._id) } })
-      .lean();
-    const byUser = new Map(profiles.map((p) => [p.userId.toString(), p]));
-    return rows.map((m) => ({
-      userId: m.userId._id.toString(),
-      name: m.userId.name,
-      email: m.userId.email,
-      role: m.role,
-      joinedAt: m.joinedAt ?? null,
-      profile: byUser.get(m.userId._id.toString()) ?? null,
-    }));
-  }
+export const list = async () => {
+  const rows = await members();
+  const profiles = await tenantModels()
+    .StaffProfile.find({ userId: { $in: rows.map((m) => m.userId._id) } })
+    .lean();
+  const byUser = new Map(profiles.map((p) => [p.userId.toString(), p]));
+  return rows.map((m) => ({
+    userId: m.userId._id.toString(),
+    name: m.userId.name,
+    email: m.userId.email,
+    role: m.role,
+    joinedAt: m.joinedAt ?? null,
+    profile: byUser.get(m.userId._id.toString()) ?? null,
+  }));
+};
 
-  static async get(userId: string) {
-    if (!Types.ObjectId.isValid(userId)) throw ApiError.badRequest('Invalid user id.');
-    const [member] = await members(userId);
-    if (!member) throw ApiError.notFound('Staff member not found.');
-    const profile = await tenantModels().StaffProfile.findOne({ userId: member.userId._id }).lean();
-    return { userId, name: member.userId.name, email: member.userId.email, role: member.role, joinedAt: member.joinedAt ?? null, profile };
-  }
+export const get = async (userId: string) => {
+  if (!Types.ObjectId.isValid(userId)) throw ApiError.badRequest('Invalid user id.');
+  const [member] = await members(userId);
+  if (!member) throw ApiError.notFound('Staff member not found.');
+  const profile = await tenantModels().StaffProfile.findOne({ userId: member.userId._id }).lean();
+  return { userId, name: member.userId.name, email: member.userId.email, role: member.role, joinedAt: member.joinedAt ?? null, profile };
+};
 
-  static async upsertProfile(userId: string, input: UpdateStaffProfileInput, actorId: Types.ObjectId) {
-    if (!Types.ObjectId.isValid(userId)) throw ApiError.badRequest('Invalid user id.');
-    const [member] = await members(userId);
-    if (!member) throw ApiError.notFound('Staff member not found.');
-    const { StaffProfile } = tenantModels();
-    const update = { ...input, ...(input.joiningDate ? { joiningDate: new Date(input.joiningDate) } : {}), updatedBy: actorId };
-    try {
-      const existing = await StaffProfile.findOne({ userId: member.userId._id });
-      if (existing) {
-        existing.set(update);
-        await existing.save();
-      } else {
-        await StaffProfile.create({ userId: member.userId._id, ...update });
-      }
-    } catch (error) {
-      if ((error as { code?: number }).code === 11000) throw ApiError.conflict('Another staff member already uses this employee code.', 'DUPLICATE');
-      throw error;
+export const upsertProfile = async (userId: string, input: UpdateStaffProfileInput, actorId: Types.ObjectId) => {
+  if (!Types.ObjectId.isValid(userId)) throw ApiError.badRequest('Invalid user id.');
+  const [member] = await members(userId);
+  if (!member) throw ApiError.notFound('Staff member not found.');
+  const { StaffProfile } = tenantModels();
+  const update = { ...input, ...(input.joiningDate ? { joiningDate: new Date(input.joiningDate) } : {}), updatedBy: actorId };
+  try {
+    const existing = await StaffProfile.findOne({ userId: member.userId._id });
+    if (existing) {
+      existing.set(update);
+      await existing.save();
+    } else {
+      await StaffProfile.create({ userId: member.userId._id, ...update });
     }
-    return StaffService.get(userId);
+  } catch (error) {
+    if ((error as { code?: number }).code === 11000) throw ApiError.conflict('Another staff member already uses this employee code.', 'DUPLICATE');
+    throw error;
   }
-}
+  return get(userId);
+};

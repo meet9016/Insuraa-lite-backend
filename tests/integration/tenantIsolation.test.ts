@@ -21,8 +21,8 @@ let Customer: typeof import('../../src/modules/tenant/customers/customer.model.j
 let Plan: typeof import('../../src/modules/platform/plans/plan.model.js').Plan;
 let Payment: typeof import('../../src/modules/platform/billing/payment.model.js').Payment;
 let Subscription: typeof import('../../src/modules/platform/billing/subscription.model.js').Subscription;
-let TenantService: typeof import('../../src/modules/platform/tenants/tenant.service.js').TenantService;
-let BillingService: typeof import('../../src/modules/platform/billing/billing.service.js').BillingService;
+let TenantService: typeof import('../../src/modules/platform/tenants/tenant.service.js');
+let BillingService: typeof import('../../src/modules/platform/billing/billing.service.js');
 
 const A = new Types.ObjectId();
 const B = new Types.ObjectId();
@@ -44,8 +44,8 @@ before(async () => {
   ({ Plan } = await import('../../src/modules/platform/plans/plan.model.js'));
   ({ Payment } = await import('../../src/modules/platform/billing/payment.model.js'));
   ({ Subscription } = await import('../../src/modules/platform/billing/subscription.model.js'));
-  ({ TenantService } = await import('../../src/modules/platform/tenants/tenant.service.js'));
-  ({ BillingService } = await import('../../src/modules/platform/billing/billing.service.js'));
+  TenantService = await import('../../src/modules/platform/tenants/tenant.service.js');
+  BillingService = await import('../../src/modules/platform/billing/billing.service.js');
   await mongoose.connect(process.env.PLATFORM_MONGODB_URI);
   await runAsPlatform(async () => {
     for (const m of [Customer, Plan, Payment, Subscription]) await (m as typeof Customer).syncIndexes();

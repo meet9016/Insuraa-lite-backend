@@ -309,6 +309,104 @@ try {
 
   const dash = await call('GET', '/v1/platform/dashboard', { token: saTok });
   check('dashboard', dash.status === 200 && dash.json.data.mrrInPaise > 0, JSON.stringify(dash.json));
+
+  // ---- Endpoints no check called before (added with the controller/service refactor). ----
+  // They run last, so nothing above sees the data they create.
+
+  // Super Admin: system info, plan create/update, user detail, password-reset link
+  const system = await call('GET', '/v1/platform/system', { token: saTok });
+  check('system info', system.status === 200 && system.json.data.database?.status === 'Connected' && Array.isArray(system.json.data.database.collections), JSON.stringify(system.json).slice(0, 300));
+  const planBody = { code: 'e2e_hidden_plan', name: 'E2E Hidden Plan', priceInPaise: 0, interval: 'month', limits: { maxUsers: null, maxCustomers: null }, isPublic: false };
+  const newPlan = await call('POST', '/v1/platform/plans', { token: saTok, body: planBody });
+  check('create plan → 201', newPlan.status === 201 && newPlan.json.data?.code === 'e2e_hidden_plan' && newPlan.json.data.isPublic === false, JSON.stringify(newPlan.json));
+  const badPlan = await call('POST', '/v1/platform/plans', { token: saTok, body: { ...planBody, code: 'Not Valid' } });
+  check('create plan with an invalid code → 400', badPlan.status === 400, String(badPlan.status));
+  const editPlan = await call('PATCH', `/v1/platform/plans/${newPlan.json.data?._id}`, { token: saTok, body: { name: 'E2E Hidden Plan (old)', isActive: false } });
+  check('update plan', editPlan.status === 200 && editPlan.json.data?.name === 'E2E Hidden Plan (old)' && editPlan.json.data.isActive === false, JSON.stringify(editPlan.json));
+  // updatePlanSchema has no price field and strips unknown keys: the request succeeds, the price stays.
+  const editPrice = await call('PATCH', `/v1/platform/plans/${newPlan.json.data?._id}`, { token: saTok, body: { priceInPaise: 100 } });
+  check('plan price is not changed by an update', editPrice.status === 200 && editPrice.json.data?.priceInPaise === 0, JSON.stringify(editPrice.json));
+  const badPlanId = await call('PATCH', '/v1/platform/plans/not-an-id', { token: saTok, body: { name: 'Nope plan' } });
+  check('update plan with an invalid id → 400', badPlanId.status === 400, String(badPlanId.status));
+  const staffDetail = await call('GET', `/v1/platform/users/${users.json.data[0]._id}`, { token: saTok });
+  check('user detail with memberships', staffDetail.status === 200 && staffDetail.json.data.user?.email === 'staff@insuraa.com' && staffDetail.json.data.memberships.length >= 2 && !('password' in staffDetail.json.data.user), JSON.stringify(staffDetail.json).slice(0, 300));
+  const unknownUser = await call('GET', '/v1/platform/users/000000000000000000000000', { token: saTok });
+  check('unknown user → 404', unknownUser.status === 404, String(unknownUser.status));
+  const owner2Row = (await call('GET', '/v1/platform/users?search=owner2@insuraa.com', { token: saTok })).json.data[0];
+  const resetLink = await call('POST', `/v1/platform/users/${owner2Row._id}/reset-password`, { token: saTok, body: {} });
+  const resetMail = await fetch(`${base}/dev/outbox?to=owner2@insuraa.com`).then((x) => x.json());
+  check('reset-password emails a link to the user', resetLink.status === 200 && resetMail.data.some((m) => m.template === 'password_reset'), JSON.stringify(resetLink.json));
+
+  // Client app (Client One owner): staff list, customer edit, billing history
+  const staffList = await call('GET', '/v1/app/staff', { token: t1 });
+  check('staff list', staffList.status === 200 && staffList.json.data.some((m) => m.email === 'owner1@insuraa.com'), JSON.stringify(staffList.json).slice(0, 300));
+  const editMe = await call('POST', '/v1/app/customers', { token: t1, body: { name: 'Edit Me', email: 'edit.me@example.com', phone: '+91 9222222222' } });
+  const edited = await call('PATCH', `/v1/app/customers/${editMe.json.data?._id}`, { token: t1, body: { name: 'Edited Name', status: 'Active' } });
+  check('customer update', editMe.status === 201 && edited.status === 200 && edited.json.data?.name === 'Edited Name' && edited.json.data.status === 'Active', JSON.stringify(edited.json));
+  const editOther = await call('PATCH', `/v1/app/customers/${injected.json.data._id}`, { token: t1, body: { name: 'Not Mine' } });
+  check('another tenant\'s customer cannot be updated → 404', editOther.status === 404, String(editOther.status));
+  const history = await call('GET', '/v1/app/billing/history', { token: t1 });
+  check('billing history', history.status === 200 && Array.isArray(history.json.data?.subscriptions) && history.json.data.subscriptions.length > 0 && Array.isArray(history.json.data.payments), JSON.stringify(history.json).slice(0, 300));
+
+  // Team: invitation list / resend / revoke, role and permission changes
+  const inv = await call('POST', '/v1/app/team/invitations', { token: t1, body: { email: 'e2e.invitee@example.com', role: 'staff' } });
+  const invId = inv.json.data?._id ?? inv.json.data?.id;
+  const invList = await call('GET', '/v1/app/team/invitations', { token: t1 });
+  check('invitation listed', inv.status === 201 && invList.status === 200 && invList.json.data.some((i) => i.email === 'e2e.invitee@example.com'), JSON.stringify(invList.json).slice(0, 300));
+  const resent = await call('POST', `/v1/app/team/invitations/${invId}/resend`, { token: t1 });
+  check('invitation resent', resent.status === 200, JSON.stringify(resent.json));
+  const revoked = await call('DELETE', `/v1/app/team/invitations/${invId}`, { token: t1 });
+  const resendRevoked = await call('POST', `/v1/app/team/invitations/${invId}/resend`, { token: t1 });
+  check('invitation revoked; a revoked invitation cannot be resent', revoked.status === 200 && resendRevoked.status === 404, `${revoked.status} ${resendRevoked.status}`);
+  const c1Team = await call('GET', '/v1/app/team', { token: t1 });
+  const c1Staff = c1Team.json.data.find((m) => m.userId.email === 'staff@insuraa.com');
+  const roleChange = await call('PATCH', `/v1/app/team/${c1Staff?._id}/role`, { token: t1, body: { role: 'viewer' } });
+  check('member role changed', roleChange.status === 200 && roleChange.json.data?.role === 'viewer', JSON.stringify(roleChange.json));
+  const perms = await call('PATCH', `/v1/app/team/${c1Staff?._id}/permissions`, { token: t1, body: { grants: ['claims.decide'], denials: ['customers.read'] } });
+  check('member permissions changed', perms.status === 200 && perms.json.data.permissions.includes('claims.decide') && !perms.json.data.permissions.includes('customers.read'), JSON.stringify(perms.json).slice(0, 300));
+  const ownerPerms = await call('PATCH', `/v1/app/team/${ownerM._id}/permissions`, { token: t1, body: { grants: [], denials: [] } });
+  check('owner permissions cannot be changed → 400', ownerPerms.status === 400, String(ownerPerms.status));
+
+  // Insurers: list, add company and plan, duplicates refused, remove
+  const insurersBefore = await call('GET', '/v1/app/insurers', { token: t1 });
+  check('insurers list', insurersBefore.status === 200 && Array.isArray(insurersBefore.json.data), JSON.stringify(insurersBefore.json).slice(0, 300));
+  const company = await call('POST', '/v1/app/insurers', { token: t1, body: { name: 'E2E Test Insurance Co' } });
+  check('insurance company added → 201', company.status === 201 && company.json.data?.name === 'E2E Test Insurance Co' && company.json.data.plans.length === 0, JSON.stringify(company.json));
+  const dupCompany = await call('POST', '/v1/app/insurers', { token: t1, body: { name: 'E2E TEST INSURANCE CO.' } });
+  check('same company with other spelling → 409 DUPLICATE', dupCompany.status === 409 && dupCompany.json.code === 'DUPLICATE', JSON.stringify(dupCompany.json));
+  const shortName = await call('POST', '/v1/app/insurers', { token: t1, body: { name: 'x' } });
+  check('company name too short → 400', shortName.status === 400, String(shortName.status));
+  const plan = await call('POST', `/v1/app/insurers/${company.json.data?.id}/plans`, { token: t1, body: { name: 'Gold Cover' } });
+  const dupPlan = await call('POST', `/v1/app/insurers/${company.json.data?.id}/plans`, { token: t1, body: { name: 'gold cover' } });
+  check('plan added; duplicate plan → 409', plan.status === 201 && plan.json.data?.companyId === company.json.data?.id && dupPlan.status === 409, `${plan.status} ${dupPlan.status}`);
+  const otherTenantList = await call('GET', '/v1/app/insurers', { token: (await call('POST', '/v1/auth/login', { body: { email: 'owner2@insuraa.com', password: 'password123' } })).json.data.tokens.accessToken });
+  check('another tenant does not see the company', otherTenantList.status === 200 && !otherTenantList.json.data.some((c) => c.name === 'E2E Test Insurance Co'));
+  const removePlan = await call('DELETE', `/v1/app/insurers/${company.json.data?.id}/plans/${plan.json.data?.id}`, { token: t1 });
+  const removeCompany = await call('DELETE', `/v1/app/insurers/${company.json.data?.id}`, { token: t1 });
+  const insurersAfter = await call('GET', '/v1/app/insurers', { token: t1 });
+  check('plan and company removed', removePlan.status === 200 && removeCompany.status === 200 && !insurersAfter.json.data.some((c) => c.name === 'E2E Test Insurance Co'), `${removePlan.status} ${removeCompany.status}`);
+  const removeBadId = await call('DELETE', '/v1/app/insurers/not-an-id', { token: t1 });
+  check('remove company with an invalid id → 404', removeBadId.status === 404, String(removeBadId.status));
+
+  // Login failures (added with the auth refactor): wrong password, unknown email, blocked user,
+  // and the platform login refusing a client user. Same answer for wrong password and unknown email.
+  const wrongPassword = await call('POST', '/v1/auth/login', { body: { email: 'owner1@insuraa.com', password: 'not-the-password' } });
+  const unknownEmail = await call('POST', '/v1/auth/login', { body: { email: 'nobody.here@insuraa.com', password: 'not-the-password' } });
+  check('wrong password → 401, no session cookie', wrongPassword.status === 401 && wrongPassword.json.message === 'Invalid email or password.' && !wrongPassword.cookie, JSON.stringify(wrongPassword.json));
+  check('unknown email answers exactly like a wrong password', unknownEmail.status === 401 && unknownEmail.json.message === wrongPassword.json.message && unknownEmail.json.code === wrongPassword.json.code && !unknownEmail.cookie, JSON.stringify(unknownEmail.json));
+  {
+    const c = await MongoClient.connect(uri);
+    const owner1 = await c.db().collection('users').findOne({ email: 'owner1@insuraa.com' });
+    const failedAudit = await c.db().collection('auditlogs').findOne({ action: 'auth.login.failed', resourceId: owner1?._id.toString() });
+    await c.close();
+    check('failed login is audited for the account', !!failedAudit);
+  }
+  const blockedLogin = await call('POST', '/v1/auth/login', { body: { email: 'staff@insuraa.com', password: 'password123' } });
+  check('blocked user, correct password → 403 USER_BLOCKED, no session', blockedLogin.status === 403 && blockedLogin.json.code === 'USER_BLOCKED' && !blockedLogin.cookie, JSON.stringify(blockedLogin.json));
+  const clientOnPlatform = await call('POST', '/v1/platform/auth/login', { body: { email: 'owner1@insuraa.com', password: 'password123' } });
+  check('client user cannot log in to the platform → 403, no session', clientOnPlatform.status === 403 && !clientOnPlatform.cookie, JSON.stringify(clientOnPlatform.json));
+  const platformWrong = await call('POST', '/v1/platform/auth/login', { body: { email: 'superadmin@insuraa.com', password: 'not-the-password' } });
+  check('platform login with a wrong password → 401 (same message)', platformWrong.status === 401 && platformWrong.json.message === 'Invalid email or password.', JSON.stringify(platformWrong.json));
 } catch (e) {
   console.error(e);
   failures++;

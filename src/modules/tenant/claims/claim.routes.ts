@@ -7,7 +7,7 @@ import { Router } from 'express';
 import { asyncHandler } from '../../../core/http/asyncHandler.js';
 import { validate } from '../../../core/middlewares/validate.middleware.js';
 import { requirePermission } from '../../../core/middlewares/tenantContext.middleware.js';
-import { ClaimController } from './claim.controller.js';
+import * as ClaimController from './claim.controller.js';
 import { createClaimSchema, updateClaimSchema, claimStatusSchema, listClaimsQuerySchema } from './claim.validation.js';
 
 const router = Router();

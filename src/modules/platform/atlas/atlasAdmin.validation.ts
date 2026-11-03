@@ -27,3 +27,5 @@ export const updateOrganizationSchema = z
     projectSoftLimit: z.number().int().min(1).max(250).optional(),
   })
   .strict();
+
+export type ListJobsQuery = z.infer<typeof listJobsQuery>;

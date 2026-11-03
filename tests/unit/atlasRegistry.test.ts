@@ -17,12 +17,12 @@ let AtlasProject: typeof import('../../src/modules/platform/atlas/atlasProject.m
 let AtlasCluster: typeof import('../../src/modules/platform/atlas/atlasCluster.model.js').AtlasCluster;
 let ProvisioningJob: typeof import('../../src/modules/platform/atlas/provisioningJob.model.js').ProvisioningJob;
 let AuditLog: typeof import('../../src/modules/platform/audit/auditLog.model.js').AuditLog;
-let AuditService: typeof import('../../src/modules/platform/audit/audit.service.js').AuditService;
-let AtlasRegistryService: typeof import('../../src/modules/platform/atlas/atlasRegistry.service.js').AtlasRegistryService;
-let CredentialService: typeof import('../../src/modules/platform/credentials/credential.service.js').CredentialService;
+let AuditService: typeof import('../../src/modules/platform/audit/audit.service.js');
+let AtlasRegistryService: typeof import('../../src/modules/platform/atlas/atlasRegistry.service.js');
+let CredentialService: typeof import('../../src/modules/platform/credentials/credential.service.js');
 let Credential: typeof import('../../src/modules/platform/credentials/credential.model.js').Credential;
 let Tenant: typeof import('../../src/modules/platform/tenants/tenant.model.js').Tenant;
-let TenantService: typeof import('../../src/modules/platform/tenants/tenant.service.js').TenantService;
+let TenantService: typeof import('../../src/modules/platform/tenants/tenant.service.js');
 let runAsPlatform: typeof import('../../src/core/context/requestContext.js').runAsPlatform;
 
 const SA_SECRET = 'mdb_sa_sk_TestOnlySecretValue1234567890';
@@ -58,12 +58,12 @@ before(async () => {
   ({ AtlasCluster } = await import('../../src/modules/platform/atlas/atlasCluster.model.js'));
   ({ ProvisioningJob } = await import('../../src/modules/platform/atlas/provisioningJob.model.js'));
   ({ AuditLog } = await import('../../src/modules/platform/audit/auditLog.model.js'));
-  ({ AuditService } = await import('../../src/modules/platform/audit/audit.service.js'));
-  ({ AtlasRegistryService } = await import('../../src/modules/platform/atlas/atlasRegistry.service.js'));
-  ({ CredentialService } = await import('../../src/modules/platform/credentials/credential.service.js'));
+  AuditService = await import('../../src/modules/platform/audit/audit.service.js');
+  AtlasRegistryService = await import('../../src/modules/platform/atlas/atlasRegistry.service.js');
+  CredentialService = await import('../../src/modules/platform/credentials/credential.service.js');
   ({ Credential } = await import('../../src/modules/platform/credentials/credential.model.js'));
   ({ Tenant } = await import('../../src/modules/platform/tenants/tenant.model.js'));
-  ({ TenantService } = await import('../../src/modules/platform/tenants/tenant.service.js'));
+  TenantService = await import('../../src/modules/platform/tenants/tenant.service.js');
   ({ runAsPlatform } = await import('../../src/core/context/requestContext.js'));
   await mongoose.connect(process.env.PLATFORM_MONGODB_URI!);
   for (const m of mongoose.modelNames()) await mongoose.model(m).syncIndexes();

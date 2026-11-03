@@ -18,12 +18,12 @@ type Svc = typeof import('../../src/modules/platform/tenants/tenantLifecycle.ser
 type Rules = typeof import('../../src/modules/platform/tenants/tenantLifecycle.js');
 const m = {} as {
   Tenant: typeof import('../../src/modules/platform/tenants/tenant.model.js').Tenant;
-  TenantService: typeof import('../../src/modules/platform/tenants/tenant.service.js').TenantService;
+  TenantService: typeof import('../../src/modules/platform/tenants/tenant.service.js');
   Membership: typeof import('../../src/modules/platform/memberships/membership.model.js').Membership;
   Session: typeof import('../../src/modules/platform/sessions/session.model.js').Session;
-  SessionService: typeof import('../../src/modules/platform/sessions/session.service.js').SessionService;
+  SessionService: typeof import('../../src/modules/platform/sessions/session.service.js');
   Plan: typeof import('../../src/modules/platform/plans/plan.model.js').Plan;
-  BillingService: typeof import('../../src/modules/platform/billing/billing.service.js').BillingService;
+  BillingService: typeof import('../../src/modules/platform/billing/billing.service.js');
   runAsPlatform: typeof import('../../src/core/context/requestContext.js').runAsPlatform;
   svc: Svc;
   rules: Rules;
@@ -48,12 +48,12 @@ before(async () => {
     PROVISIONING_MODE: 'off',
   });
   m.Tenant = (await import('../../src/modules/platform/tenants/tenant.model.js')).Tenant;
-  m.TenantService = (await import('../../src/modules/platform/tenants/tenant.service.js')).TenantService;
+  m.TenantService = await import('../../src/modules/platform/tenants/tenant.service.js');
   m.Membership = (await import('../../src/modules/platform/memberships/membership.model.js')).Membership;
   m.Session = (await import('../../src/modules/platform/sessions/session.model.js')).Session;
-  m.SessionService = (await import('../../src/modules/platform/sessions/session.service.js')).SessionService;
+  m.SessionService = await import('../../src/modules/platform/sessions/session.service.js');
   m.Plan = (await import('../../src/modules/platform/plans/plan.model.js')).Plan;
-  m.BillingService = (await import('../../src/modules/platform/billing/billing.service.js')).BillingService;
+  m.BillingService = await import('../../src/modules/platform/billing/billing.service.js');
   m.runAsPlatform = (await import('../../src/core/context/requestContext.js')).runAsPlatform;
   m.svc = await import('../../src/modules/platform/tenants/tenantLifecycle.service.js');
   m.rules = await import('../../src/modules/platform/tenants/tenantLifecycle.js');
@@ -109,9 +109,9 @@ test('access: only trial/paid states; the trial end blocks at once even before t
 
 test('transition: refused moves change nothing; history and audit recorded', async () => {
   const t = await newCompany();
-  await assert.rejects(P(() => m.svc.TenantLifecycleService.transition(t._id, 'DELETION_IN_PROGRESS', { actor: SA })), { code: 'INVALID_LIFECYCLE_TRANSITION' });
+  await assert.rejects(P(() => m.svc.transition(t._id, 'DELETION_IN_PROGRESS', { actor: SA })), { code: 'INVALID_LIFECYCLE_TRANSITION' });
   assert.equal(await state(t._id), 'ACTIVE_TRIAL');
-  await P(() => m.svc.TenantLifecycleService.transition(t._id, 'TRIAL_EXPIRED', { actor: SA, reason: 'test' }));
+  await P(() => m.svc.transition(t._id, 'TRIAL_EXPIRED', { actor: SA, reason: 'test' }));
   const doc = (await m.Tenant.findById(t._id).lean())!;
   assert.equal(doc.lifecycle.state, 'TRIAL_EXPIRED');
   assert.deepEqual(doc.lifecycle.history!.slice(-1).map((h) => [h.from, h.to, h.actor.id]), [['ACTIVE_TRIAL', 'TRIAL_EXPIRED', SA.id]]);
@@ -122,8 +122,8 @@ test('concurrency: expiry job and Super Admin extension race -> exactly one wins
     const t = await newCompany();
     await setDates(t._id, { 'lifecycle.trialEndsAt': new Date(Date.now() - 1000) });
     const results = await Promise.allSettled([
-      P(() => m.svc.TenantLifecycleService.transition(t._id, 'TRIAL_EXPIRED', { actor: { kind: 'worker', id: 'job' }, from: ['ACTIVE_TRIAL', 'TRIAL_EXPIRING'] })),
-      P(() => m.svc.TenantLifecycleService.transition(t._id, 'TRIAL_EXPIRED', { actor: { kind: 'worker', id: 'job-2' }, from: ['ACTIVE_TRIAL', 'TRIAL_EXPIRING'] })),
+      P(() => m.svc.transition(t._id, 'TRIAL_EXPIRED', { actor: { kind: 'worker', id: 'job' }, from: ['ACTIVE_TRIAL', 'TRIAL_EXPIRING'] })),
+      P(() => m.svc.transition(t._id, 'TRIAL_EXPIRED', { actor: { kind: 'worker', id: 'job-2' }, from: ['ACTIVE_TRIAL', 'TRIAL_EXPIRING'] })),
     ]);
     assert.equal(results.filter((r) => r.status === 'fulfilled').length, 1, 'the same move twice applies once');
     const doc = (await m.Tenant.findById(t._id).lean())!;
@@ -133,14 +133,14 @@ test('concurrency: expiry job and Super Admin extension race -> exactly one wins
 
 test('extend trial restores access from TRIAL_EXPIRED and CLEANUP_ELIGIBLE; clears retention', async () => {
   const t = await newCompany();
-  await P(() => m.svc.TenantLifecycleService.transition(t._id, 'TRIAL_EXPIRED', { actor: SA, set: { 'lifecycle.retentionEndsAt': new Date(Date.now() - DAY) } }));
-  await P(() => m.svc.TenantLifecycleService.transition(t._id, 'CLEANUP_ELIGIBLE', { actor: SA }));
-  const after = await P(() => m.svc.TenantLifecycleService.extendTrial(t._id.toString(), 5, SA));
+  await P(() => m.svc.transition(t._id, 'TRIAL_EXPIRED', { actor: SA, set: { 'lifecycle.retentionEndsAt': new Date(Date.now() - DAY) } }));
+  await P(() => m.svc.transition(t._id, 'CLEANUP_ELIGIBLE', { actor: SA }));
+  const after = await P(() => m.svc.extendTrial(t._id.toString(), 5, SA));
   assert.equal(after.lifecycle.state, 'ACTIVE_TRIAL');
   assert.equal(after.lifecycle.retentionEndsAt, null);
   assert.ok(after.lifecycle.trialEndsAt!.getTime() > Date.now() + 4 * DAY);
   const other = await newCompany();
-  const short = await P(() => m.svc.TenantLifecycleService.extendTrial(other._id.toString(), 1, SA));
+  const short = await P(() => m.svc.extendTrial(other._id.toString(), 1, SA));
   assert.ok(['ACTIVE_TRIAL', 'TRIAL_EXPIRING'].includes(short.lifecycle.state));
 });
 
@@ -155,13 +155,13 @@ test('suspend ends sessions only for people with no other usable company; reacti
   await P(() => m.SessionService.create(userBoth, 'tenant'));
   await P(() => m.SessionService.create(userOnlyA, 'tenant'));
 
-  await P(() => m.svc.TenantLifecycleService.suspend(a._id.toString(), 'Unpaid invoice', SA));
+  await P(() => m.svc.suspend(a._id.toString(), 'Unpaid invoice', SA));
   const active = async (userId: Types.ObjectId) => m.Session.countDocuments({ userId, revokedAt: null });
   assert.equal(await active(userOnlyA), 0, 'a person whose only company is blocked is signed out');
   assert.equal(await active(userBoth), 1, 'a person who also works for B keeps their session');
   assert.equal(await state(b._id), 'ACTIVE_TRIAL', 'the other company is untouched');
 
-  const back = await P(() => m.svc.TenantLifecycleService.reactivate(a._id.toString(), SA));
+  const back = await P(() => m.svc.reactivate(a._id.toString(), SA));
   assert.equal(back.lifecycle.state, 'ACTIVE_TRIAL');
   assert.equal(back.lifecycle.suspendedReason, null);
 });
@@ -178,7 +178,7 @@ test('clients created before the lifecycle: derived in memory, stored on their f
 
   // An old document (no lifecycle) is moved by a Super Admin action: the lifecycle is stored.
   const old = await m.Tenant.collection.insertOne({ name: 'Old Co', slug: `old-co-${++seq}`, status: 'trialing', trial: { startedAt: new Date(Date.now() - 2 * DAY), endsAt: new Date(Date.now() + 5 * DAY) }, createdAt: new Date() });
-  const moved = await P(() => m.svc.TenantLifecycleService.suspend(old.insertedId.toString(), 'test', SA));
+  const moved = await P(() => m.svc.suspend(old.insertedId.toString(), 'test', SA));
   assert.equal(moved.lifecycle.state, 'SUSPENDED');
   assert.equal(moved.lifecycle.suspendedFromState, 'ACTIVE_TRIAL');
   const raw = await m.Tenant.collection.findOne({ _id: old.insertedId });
@@ -188,7 +188,7 @@ test('clients created before the lifecycle: derived in memory, stored on their f
 test('plan activation keeps the same client and data: trial or expired -> ACTIVE_PAID; refused while provisioning', async () => {
   const plan = await m.Plan.create({ code: `life_plan_${++seq}`, name: 'Life', priceInPaise: 100, interval: 'month', limits: { maxUsers: 5, maxCustomers: 50 } });
   const t = await newCompany();
-  await P(() => m.svc.TenantLifecycleService.transition(t._id, 'TRIAL_EXPIRED', { actor: SA }));
+  await P(() => m.svc.transition(t._id, 'TRIAL_EXPIRED', { actor: SA }));
   await P(() => m.BillingService.activatePlan({ tenantId: t._id, planId: plan._id, gateway: 'manual' }));
   const paid = (await m.Tenant.findById(t._id).lean())!;
   assert.equal(paid._id.toString(), t._id.toString());
@@ -202,7 +202,7 @@ test('plan activation keeps the same client and data: trial or expired -> ACTIVE
 });
 
 test('quota: 50 policy slots and 50 AI credits; parallel requests never overshoot; unlimited when paid', async () => {
-  const { EntitlementService } = await import('../../src/modules/platform/tenants/entitlements.service.js');
+  const EntitlementService = await import('../../src/modules/platform/tenants/entitlements.service.js');
   const t = await newCompany();
   assert.deepEqual([t.entitlements.policies.assigned, t.entitlements.aiCredits.assigned, t.entitlements.source], [50, 50, 'trial']);
   await m.Tenant.updateOne({ _id: t._id }, { $set: { 'entitlements.policies.used': 47 } });
@@ -226,7 +226,7 @@ test('quota: 50 policy slots and 50 AI credits; parallel requests never overshoo
 
 
 test('#4 clients without stored allowances are never unlimited by accident; paid ones keep working', async () => {
-  const { EntitlementService } = await import('../../src/modules/platform/tenants/entitlements.service.js');
+  const EntitlementService = await import('../../src/modules/platform/tenants/entitlements.service.js');
   // A trial client created before allowances existed (no entitlements stored at all).
   const trial = await newCompany();
   await m.Tenant.collection.updateOne({ _id: trial._id }, { $unset: { entitlements: '' } });

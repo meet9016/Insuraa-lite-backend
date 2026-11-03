@@ -17,7 +17,7 @@ import { Types } from 'mongoose';
 import { env } from '../../../config/env.js';
 import { durationSeconds } from '../../../config/env.schema.js';
 import { ApiError } from '../../../core/http/apiError.js';
-import { AuditService } from '../audit/audit.service.js';
+import * as AuditService from '../audit/audit.service.js';
 import { Session, ISession, SessionScope } from './session.model.js';
 
 
@@ -32,115 +32,113 @@ export interface SessionMeta {
 
 const invalid = () => ApiError.unauthorized('Your session has ended. Please sign in again.', 'REFRESH_INVALID');
 
-export class SessionService {
-  static lifetimeMs(): number {
-    return durationSeconds(env.JWT_REFRESH_EXPIRES_IN) * 1000;
+export const lifetimeMs = (): number => {
+  return durationSeconds(env.JWT_REFRESH_EXPIRES_IN) * 1000;
+};
+
+/** Starts a session for a device and returns it with its first refresh token. */
+export const create = async (userId: Types.ObjectId, scope: SessionScope, meta: SessionMeta = {}): Promise<{ session: ISession; refreshToken: string }> => {
+  const _id = new Types.ObjectId();
+  const refreshToken = `${_id.toString()}.${newSecret()}`;
+  const session = await Session.create({
+    _id,
+    userId,
+    scope,
+    tokenHash: hashToken(refreshToken),
+    expiresAt: new Date(Date.now() + lifetimeMs()),
+    userAgent: meta.userAgent?.slice(0, 200) ?? null,
+    ip: meta.ip?.slice(0, 64) ?? null,
+  });
+  return { session: session.toObject({ transform: false }) as ISession, refreshToken };
+};
+
+/**
+ * Validates and rotates a refresh token. Returns the session and a new token, or newToken=null
+ * inside the grace window. Throws REFRESH_INVALID or (on replay) REFRESH_REUSED.
+ */
+export const rotate = async (refreshToken: string | undefined, scope: SessionScope): Promise<{ session: ISession; newToken: string | null }> => {
+  if (!refreshToken || typeof refreshToken !== 'string') throw invalid();
+  const [sid] = refreshToken.split('.');
+  if (!sid || !Types.ObjectId.isValid(sid)) throw invalid();
+  const presented = hashToken(refreshToken);
+  const now = new Date();
+
+  const nextToken = `${sid}.${newSecret()}`;
+  const rotated = await Session.findOneAndUpdate(
+    { _id: sid, scope, tokenHash: presented, revokedAt: null, expiresAt: { $gt: now } },
+    { $set: { tokenHash: hashToken(nextToken), prevTokenHash: presented, rotatedAt: now, lastUsedAt: now } },
+    { returnDocument: 'after' }
+  ).lean();
+  if (rotated) return { session: rotated, newToken: nextToken };
+
+  const session = await Session.findById(sid).lean();
+  if (!session || session.scope !== scope || session.revokedAt || session.expiresAt <= now) throw invalid();
+
+  if (session.prevTokenHash === presented && session.rotatedAt && now.getTime() - session.rotatedAt.getTime() <= env.SESSION_ROTATION_GRACE_MS) {
+    return { session, newToken: null };
   }
 
-  /** Starts a session for a device and returns it with its first refresh token. */
-  static async create(userId: Types.ObjectId, scope: SessionScope, meta: SessionMeta = {}): Promise<{ session: ISession; refreshToken: string }> {
-    const _id = new Types.ObjectId();
-    const refreshToken = `${_id.toString()}.${newSecret()}`;
-    const session = await Session.create({
-      _id,
-      userId,
-      scope,
-      tokenHash: hashToken(refreshToken),
-      expiresAt: new Date(Date.now() + SessionService.lifetimeMs()),
-      userAgent: meta.userAgent?.slice(0, 200) ?? null,
-      ip: meta.ip?.slice(0, 64) ?? null,
-    });
-    return { session: session.toObject({ transform: false }) as ISession, refreshToken };
-  }
+  // An old token was presented again after the grace window: assume it was stolen.
+  await revoke(session._id, session.userId, 'REFRESH_REUSE');
+  await AuditService.record({
+    actor: { kind: 'system', id: 'session-guard' },
+    action: 'auth.session.refresh_reuse_detected',
+    resourceType: 'Session',
+    resourceId: session._id.toString(),
+    metadata: { userId: session.userId.toString(), scope },
+  }).catch(() => undefined);
+  throw ApiError.unauthorized('This session was signed out for your security. Please sign in again.', 'REFRESH_REUSED');
+};
 
-  /**
-   * Validates and rotates a refresh token. Returns the session and a new token, or newToken=null
-   * inside the grace window. Throws REFRESH_INVALID or (on replay) REFRESH_REUSED.
-   */
-  static async rotate(refreshToken: string | undefined, scope: SessionScope): Promise<{ session: ISession; newToken: string | null }> {
-    if (!refreshToken || typeof refreshToken !== 'string') throw invalid();
-    const [sid] = refreshToken.split('.');
-    if (!sid || !Types.ObjectId.isValid(sid)) throw invalid();
-    const presented = hashToken(refreshToken);
-    const now = new Date();
+/**
+ * Read-only: the session this refresh token belongs to, if it is the session's current token (or
+ * the one rotated within the grace window). Changes nothing and never counts as reuse; anything
+ * else returns null and is left to rotate(), which keeps the theft detection.
+ */
+export const peek = async (refreshToken: string | undefined, scope: SessionScope): Promise<ISession | null> => {
+  if (!refreshToken || typeof refreshToken !== 'string') return null;
+  const [sid] = refreshToken.split('.');
+  if (!sid || !Types.ObjectId.isValid(sid)) return null;
+  const presented = hashToken(refreshToken);
+  const now = new Date();
+  const session = await Session.findOne({ _id: sid, scope, revokedAt: null, expiresAt: { $gt: now } }).lean();
+  if (!session) return null;
+  if (session.tokenHash === presented) return session;
+  const recent = session.rotatedAt && now.getTime() - session.rotatedAt.getTime() <= env.SESSION_ROTATION_GRACE_MS;
+  return session.prevTokenHash === presented && recent ? session : null;
+};
 
-    const nextToken = `${sid}.${newSecret()}`;
-    const rotated = await Session.findOneAndUpdate(
-      { _id: sid, scope, tokenHash: presented, revokedAt: null, expiresAt: { $gt: now } },
-      { $set: { tokenHash: hashToken(nextToken), prevTokenHash: presented, rotatedAt: now, lastUsedAt: now } },
-      { returnDocument: 'after' }
-    ).lean();
-    if (rotated) return { session: rotated, newToken: nextToken };
+export const isActive = async (sessionId: string | undefined, userId: Types.ObjectId): Promise<boolean> => {
+  if (!sessionId || !Types.ObjectId.isValid(sessionId)) return false;
+  return Boolean(await Session.exists({ _id: sessionId, userId, revokedAt: null, expiresAt: { $gt: new Date() } }));
+};
 
-    const session = await Session.findById(sid).lean();
-    if (!session || session.scope !== scope || session.revokedAt || session.expiresAt <= now) throw invalid();
+export const revoke = async (sessionId: Types.ObjectId | string, userId: Types.ObjectId | string, reason = 'LOGOUT'): Promise<boolean> => {
+  const result = await Session.updateOne({ _id: sessionId, userId, revokedAt: null }, { $set: { revokedAt: new Date(), revokedReason: reason } });
+  return result.modifiedCount === 1;
+};
 
-    if (session.prevTokenHash === presented && session.rotatedAt && now.getTime() - session.rotatedAt.getTime() <= env.SESSION_ROTATION_GRACE_MS) {
-      return { session, newToken: null };
-    }
+/** Revokes every active session of the user (optionally keeping one, e.g. the current device). */
+export const revokeAll = async (userId: Types.ObjectId | string, reason: string, exceptSessionId?: string): Promise<number> => {
+  const filter: Record<string, unknown> = { userId, revokedAt: null };
+  if (exceptSessionId && Types.ObjectId.isValid(exceptSessionId)) filter._id = { $ne: new Types.ObjectId(exceptSessionId) };
+  const result = await Session.updateMany(filter, { $set: { revokedAt: new Date(), revokedReason: reason } });
+  return result.modifiedCount;
+};
 
-    // An old token was presented again after the grace window: assume it was stolen.
-    await SessionService.revoke(session._id, session.userId, 'REFRESH_REUSE');
-    await AuditService.record({
-      actor: { kind: 'system', id: 'session-guard' },
-      action: 'auth.session.refresh_reuse_detected',
-      resourceType: 'Session',
-      resourceId: session._id.toString(),
-      metadata: { userId: session.userId.toString(), scope },
-    }).catch(() => undefined);
-    throw ApiError.unauthorized('This session was signed out for your security. Please sign in again.', 'REFRESH_REUSED');
-  }
-
-  /**
-   * Read-only: the session this refresh token belongs to, if it is the session's current token (or
-   * the one rotated within the grace window). Changes nothing and never counts as reuse; anything
-   * else returns null and is left to rotate(), which keeps the theft detection.
-   */
-  static async peek(refreshToken: string | undefined, scope: SessionScope): Promise<ISession | null> {
-    if (!refreshToken || typeof refreshToken !== 'string') return null;
-    const [sid] = refreshToken.split('.');
-    if (!sid || !Types.ObjectId.isValid(sid)) return null;
-    const presented = hashToken(refreshToken);
-    const now = new Date();
-    const session = await Session.findOne({ _id: sid, scope, revokedAt: null, expiresAt: { $gt: now } }).lean();
-    if (!session) return null;
-    if (session.tokenHash === presented) return session;
-    const recent = session.rotatedAt && now.getTime() - session.rotatedAt.getTime() <= env.SESSION_ROTATION_GRACE_MS;
-    return session.prevTokenHash === presented && recent ? session : null;
-  }
-
-  static async isActive(sessionId: string | undefined, userId: Types.ObjectId): Promise<boolean> {
-    if (!sessionId || !Types.ObjectId.isValid(sessionId)) return false;
-    return Boolean(await Session.exists({ _id: sessionId, userId, revokedAt: null, expiresAt: { $gt: new Date() } }));
-  }
-
-  static async revoke(sessionId: Types.ObjectId | string, userId: Types.ObjectId | string, reason = 'LOGOUT'): Promise<boolean> {
-    const result = await Session.updateOne({ _id: sessionId, userId, revokedAt: null }, { $set: { revokedAt: new Date(), revokedReason: reason } });
-    return result.modifiedCount === 1;
-  }
-
-  /** Revokes every active session of the user (optionally keeping one, e.g. the current device). */
-  static async revokeAll(userId: Types.ObjectId | string, reason: string, exceptSessionId?: string): Promise<number> {
-    const filter: Record<string, unknown> = { userId, revokedAt: null };
-    if (exceptSessionId && Types.ObjectId.isValid(exceptSessionId)) filter._id = { $ne: new Types.ObjectId(exceptSessionId) };
-    const result = await Session.updateMany(filter, { $set: { revokedAt: new Date(), revokedReason: reason } });
-    return result.modifiedCount;
-  }
-
-  /** Active sessions for "your devices"; never includes token hashes. */
-  static async listActive(userId: Types.ObjectId | string, currentSessionId?: string) {
-    const rows = await Session.find({ userId, revokedAt: null, expiresAt: { $gt: new Date() } })
-      .select('scope createdAt lastUsedAt expiresAt userAgent ip')
-      .sort({ lastUsedAt: -1 })
-      .lean();
-    return rows.map((s) => ({
-      id: s._id.toString(),
-      scope: s.scope,
-      createdAt: s.createdAt,
-      lastUsedAt: s.lastUsedAt,
-      expiresAt: s.expiresAt,
-      userAgent: s.userAgent,
-      current: s._id.toString() === currentSessionId,
-    }));
-  }
-}
+/** Active sessions for "your devices"; never includes token hashes. */
+export const listActive = async (userId: Types.ObjectId | string, currentSessionId?: string) => {
+  const rows = await Session.find({ userId, revokedAt: null, expiresAt: { $gt: new Date() } })
+    .select('scope createdAt lastUsedAt expiresAt userAgent ip')
+    .sort({ lastUsedAt: -1 })
+    .lean();
+  return rows.map((s) => ({
+    id: s._id.toString(),
+    scope: s.scope,
+    createdAt: s.createdAt,
+    lastUsedAt: s.lastUsedAt,
+    expiresAt: s.expiresAt,
+    userAgent: s.userAgent,
+    current: s._id.toString() === currentSessionId,
+  }));
+};

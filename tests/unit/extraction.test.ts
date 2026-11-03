@@ -28,8 +28,8 @@ let seq = 0;
 const m = {} as {
   env: typeof import('../../src/config/env.js').env;
   createApp: typeof import('../../src/app.js').createApp;
-  TenantService: typeof import('../../src/modules/platform/tenants/tenant.service.js').TenantService;
-  AuthService: typeof import('../../src/modules/auth/auth.service.js').AuthService;
+  TenantService: typeof import('../../src/modules/platform/tenants/tenant.service.js');
+  AuthService: typeof import('../../src/modules/auth/auth.service.js');
   Tenant: typeof import('../../src/modules/platform/tenants/tenant.model.js').Tenant;
   User: typeof import('../../src/modules/platform/users/user.model.js').User;
   Membership: typeof import('../../src/modules/platform/memberships/membership.model.js').Membership;
@@ -121,8 +121,8 @@ before(async () => {
   });
   m.env = (await import('../../src/config/env.js')).env;
   m.createApp = (await import('../../src/app.js')).createApp;
-  m.TenantService = (await import('../../src/modules/platform/tenants/tenant.service.js')).TenantService;
-  m.AuthService = (await import('../../src/modules/auth/auth.service.js')).AuthService;
+  m.TenantService = await import('../../src/modules/platform/tenants/tenant.service.js');
+  m.AuthService = await import('../../src/modules/auth/auth.service.js');
   m.Tenant = (await import('../../src/modules/platform/tenants/tenant.model.js')).Tenant;
   m.User = (await import('../../src/modules/platform/users/user.model.js')).User;
   m.Membership = (await import('../../src/modules/platform/memberships/membership.model.js')).Membership;

@@ -10,7 +10,7 @@ import { tenantRoutes } from '../platform/tenants/tenant.routes.js';
 import { planRoutes } from '../platform/plans/plan.routes.js';
 import { userRoutes } from '../platform/users/user.routes.js';
 import { provisioningRoutes, atlasRoutes } from '../platform/atlas/atlasAdmin.routes.js';
-import { DashboardController } from './dashboard.controller.js';
+import * as DashboardController from './dashboard.controller.js';
 
 const router = Router();
 

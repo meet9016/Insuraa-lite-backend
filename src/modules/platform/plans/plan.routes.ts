@@ -4,7 +4,7 @@
 import { Router } from 'express';
 import { asyncHandler } from '../../../core/http/asyncHandler.js';
 import { validate } from '../../../core/middlewares/validate.middleware.js';
-import { PlanController } from './plan.controller.js';
+import * as PlanController from './plan.controller.js';
 import { createPlanSchema, updatePlanSchema } from './plan.validation.js';
 
 const router = Router();

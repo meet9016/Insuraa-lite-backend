@@ -9,45 +9,44 @@
 import { Request, Response } from 'express';
 import { Types } from 'mongoose';
 import { ApiResponse } from '../../../core/http/apiResponse.js';
-import { InvitationService } from '../../platform/invitations/invitation.service.js';
-import { TeamService, TeamActor } from './team.service.js';
+import * as InvitationService from '../../platform/invitations/invitation.service.js';
+import * as TeamService from './team.service.js';
+import { TeamActor } from './team.service.js';
 
 const actorOf = (req: Request): TeamActor => ({ id: new Types.ObjectId(req.auth!.sub), role: req.membership!.role, permissions: req.permissions ?? [] });
 const inviterOf = (req: Request) => ({ userId: new Types.ObjectId(req.auth!.sub), role: req.membership!.role, name: req.user!.name, actorKind: 'user' as const });
 
-export class TeamController {
-  static list = async (req: Request, res: Response): Promise<void> => {
-    ApiResponse.success(res, 'Team members', await TeamService.list(req.tenant!._id));
-  };
+export const list = async (req: Request, res: Response): Promise<void> => {
+  ApiResponse.success(res, 'Team members', await TeamService.list(req.tenant!._id));
+};
 
-  static listInvitations = async (req: Request, res: Response): Promise<void> => {
-    ApiResponse.success(res, 'Invitations', await InvitationService.list(req.tenant!._id));
-  };
+export const listInvitations = async (req: Request, res: Response): Promise<void> => {
+  ApiResponse.success(res, 'Invitations', await InvitationService.list(req.tenant!._id));
+};
 
-  static invite = async (req: Request, res: Response): Promise<void> => {
-    const invitation = await InvitationService.create(req.tenant!._id, inviterOf(req), req.body);
-    ApiResponse.created(res, 'Invitation sent', invitation);
-  };
+export const invite = async (req: Request, res: Response): Promise<void> => {
+  const invitation = await InvitationService.create(req.tenant!._id, inviterOf(req), req.body);
+  ApiResponse.created(res, 'Invitation sent', invitation);
+};
 
-  static resendInvitation = async (req: Request, res: Response): Promise<void> => {
-    ApiResponse.success(res, 'Invitation sent again', await InvitationService.resend(req.tenant!._id, String(req.params.invitationId), inviterOf(req)));
-  };
+export const resendInvitation = async (req: Request, res: Response): Promise<void> => {
+  ApiResponse.success(res, 'Invitation sent again', await InvitationService.resend(req.tenant!._id, String(req.params.invitationId), inviterOf(req)));
+};
 
-  static revokeInvitation = async (req: Request, res: Response): Promise<void> => {
-    const result = await InvitationService.revoke(req.tenant!._id, String(req.params.invitationId), { userId: new Types.ObjectId(req.auth!.sub), actorKind: 'user' });
-    ApiResponse.success(res, 'Invitation revoked', result);
-  };
+export const revokeInvitation = async (req: Request, res: Response): Promise<void> => {
+  const result = await InvitationService.revoke(req.tenant!._id, String(req.params.invitationId), { userId: new Types.ObjectId(req.auth!.sub), actorKind: 'user' });
+  ApiResponse.success(res, 'Invitation revoked', result);
+};
 
-  static changeRole = async (req: Request, res: Response): Promise<void> => {
-    ApiResponse.success(res, 'Role updated', await TeamService.changeRole(req.tenant!._id, actorOf(req), String(req.params.membershipId), req.body.role));
-  };
+export const changeRole = async (req: Request, res: Response): Promise<void> => {
+  ApiResponse.success(res, 'Role updated', await TeamService.changeRole(req.tenant!._id, actorOf(req), String(req.params.membershipId), req.body.role));
+};
 
-  static updatePermissions = async (req: Request, res: Response): Promise<void> => {
-    ApiResponse.success(res, 'Permissions updated', await TeamService.updatePermissions(req.tenant!._id, actorOf(req), String(req.params.membershipId), req.body));
-  };
+export const updatePermissions = async (req: Request, res: Response): Promise<void> => {
+  ApiResponse.success(res, 'Permissions updated', await TeamService.updatePermissions(req.tenant!._id, actorOf(req), String(req.params.membershipId), req.body));
+};
 
-  static remove = async (req: Request, res: Response): Promise<void> => {
-    await TeamService.remove(req.tenant!._id, actorOf(req), String(req.params.membershipId));
-    ApiResponse.success(res, 'Team member removed');
-  };
-}
+export const remove = async (req: Request, res: Response): Promise<void> => {
+  await TeamService.remove(req.tenant!._id, actorOf(req), String(req.params.membershipId));
+  ApiResponse.success(res, 'Team member removed');
+};

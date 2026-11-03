@@ -9,7 +9,7 @@
 import { Router } from 'express';
 import { asyncHandler } from '../../../core/http/asyncHandler.js';
 import { requirePermission } from '../../../core/middlewares/tenantContext.middleware.js';
-import { TenantBillingController } from './billing.controller.js';
+import * as TenantBillingController from './billing.controller.js';
 
 const router = Router();
 

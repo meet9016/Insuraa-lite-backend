@@ -22,11 +22,12 @@ import { Types } from 'mongoose';
 import { env } from '../config/env.js';
 import { describeError } from '../config/redact.js';
 import { ProvisioningJob } from '../modules/platform/atlas/provisioningJob.model.js';
-import { ProvisioningService } from '../modules/platform/atlas/provisioning.service.js';
+import * as ProvisioningService from '../modules/platform/atlas/provisioning.service.js';
 import { Tenant } from '../modules/platform/tenants/tenant.model.js';
-import { TenantDeletionService } from '../modules/platform/tenants/tenantDeletion.service.js';
+import * as TenantDeletionService from '../modules/platform/tenants/tenantDeletion.service.js';
 import { ensureEnvOrganization, OrganizationConfigError } from '../modules/platform/atlas/atlasClientFactory.js';
-import { HEARTBEAT_EVERY_MS, WorkerHealth } from '../modules/platform/workers/workerHealth.js';
+import * as WorkerHealth from '../modules/platform/workers/workerHealth.js';
+import { HEARTBEAT_EVERY_MS } from '../modules/platform/workers/workerHealth.js';
 
 const LEASE_MS = 2 * 60 * 1000;
 const MAX_JOBS_PER_TICK = 5;

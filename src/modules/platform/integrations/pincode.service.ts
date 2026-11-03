@@ -43,16 +43,14 @@ const indiaPost: PincodeLookup = async (pincode) => {
   }
 };
 
-let lookup: PincodeLookup = env.PINCODE_PROVIDER === 'india-post' ? indiaPost : async () => 'unavailable';
+let activeLookup: PincodeLookup = env.PINCODE_PROVIDER === 'india-post' ? indiaPost : async () => 'unavailable';
 
 /** Tests: replace the lookup (null restores the configured one). */
 export const setPincodeLookup = (next: PincodeLookup | null): void => {
-  lookup = next ?? (env.PINCODE_PROVIDER === 'india-post' ? indiaPost : async () => 'unavailable');
+  activeLookup = next ?? (env.PINCODE_PROVIDER === 'india-post' ? indiaPost : async () => 'unavailable');
 };
 
-export class PincodeService {
-  static async lookup(pincode: string): Promise<PincodeInfo | 'not_found' | 'unavailable'> {
-    if (!PINCODE.test(pincode)) return 'not_found';
-    return lookup(pincode);
-  }
-}
+export const lookup = async (pincode: string): Promise<PincodeInfo | 'not_found' | 'unavailable'> => {
+  if (!PINCODE.test(pincode)) return 'not_found';
+  return activeLookup(pincode);
+};

@@ -62,11 +62,7 @@ export const setGstVerifier = (next: GstVerifier): void => {
   verifier = next;
 };
 
-export class GstService {
-  static get available(): boolean {
-    return verifier.available;
-  }
-  static verify(gstin: string): Promise<GstResult> {
-    return verifier.verify(gstin.toUpperCase().trim());
-  }
-}
+/** Whether GST numbers can be verified right now (the configured verifier is available). */
+export const isAvailable = (): boolean => verifier.available;
+
+export const verify = (gstin: string): Promise<GstResult> => verifier.verify(gstin.toUpperCase().trim());

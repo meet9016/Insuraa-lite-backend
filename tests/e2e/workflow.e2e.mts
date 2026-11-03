@@ -289,6 +289,21 @@ try {
   const staffProfile = await call('PUT', `/v1/app/staff/${rahulUser[0]._id}/profile`, { token: abcOwnerTok, body: { designation: 'Branch Admin', employeeCode: 'ABC-001', branch: 'Pune' } });
   const xyzStaffView = await call('GET', `/v1/app/staff/${rahulUser[0]._id}`, { token: xyzOwnerTok });
   check('C: staff profiles are per organization', staffProfile.status === 200 && staffProfile.json.data.profile.designation === 'Branch Admin' && xyzStaffView.status === 200 && xyzStaffView.json.data.profile === null, JSON.stringify(xyzStaffView.json));
+  // Added with the controller/service refactor: claim edits (PATCH) were not exercised.
+  const clAEdit = await call('PATCH', `/v1/app/claims/${clA.json.data._id}`, { token: abcOwnerTok, body: { description: 'Hospitalisation claim, bills attached', claimedAmountPaise: 2400000 } });
+  check('C: an open claim can be edited and the edit is in its history', clAEdit.status === 200 && clAEdit.json.data.claimedAmountPaise === 2400000 && clAEdit.json.data.history.at(-1)?.action === 'updated', JSON.stringify(clAEdit.json).slice(0, 300));
+  const clATooMuch = await call('PATCH', `/v1/app/claims/${clA.json.data._id}`, { token: abcOwnerTok, body: { claimedAmountPaise: 999999999999 } });
+  check('C: a claim edit above the sum insured is refused', clATooMuch.status === 400 && clATooMuch.json.code === 'AMOUNT_EXCEEDS_COVER', JSON.stringify(clATooMuch.json));
+  const crossEdit = await call('PATCH', `/v1/app/claims/${clX.json.data._id}`, { token: abcOwnerTok, body: { description: 'Edited by another organization' } });
+  check('C: cross-tenant claim edit refused', crossEdit.status === 404, String(crossEdit.status));
+  // Added with the controller/service refactor: policy delete (DELETE) was not exercised.
+  const draftA = await call('POST', '/v1/app/policies', { token: abcOwnerTok, body: { policyNumber: 'ABC/DRAFT/1', customerId: aCustId, type: 'Health', insurer: 'Star Health', sumInsuredPaise: 50000000, premiumPaise: 1200000, startDate: '2026-01-01', endDate: '2027-12-31' } });
+  const crossDelete = await call('DELETE', `/v1/app/policies/${draftA.json.data?._id}`, { token: xyzOwnerTok });
+  const draftDeleted = await call('DELETE', `/v1/app/policies/${draftA.json.data?._id}`, { token: abcOwnerTok });
+  const draftGone = await call('GET', `/v1/app/policies/${draftA.json.data?._id}`, { token: abcOwnerTok });
+  check('C: a draft policy can be deleted by its own organization only', draftA.status === 201 && draftA.json.data.status === 'Draft' && crossDelete.status === 404 && draftDeleted.status === 200 && draftGone.status === 404, `${draftA.status} ${crossDelete.status} ${draftDeleted.status} ${draftGone.status}`);
+  const activeDelete = await call('DELETE', `/v1/app/policies/${pA.json.data._id}`, { token: abcOwnerTok });
+  check('C: an active policy cannot be deleted (POLICY_NOT_DRAFT)', activeDelete.status === 400 && activeDelete.json.code === 'POLICY_NOT_DRAFT', JSON.stringify(activeDelete.json));
 
   const abcDb = await tenantDb(abcId);
   const xyzDb = await tenantDb(xyzId);
@@ -575,8 +590,15 @@ try {
     const t = await pdb.collection('tenants').findOne({ _id: new ObjectId(gId) });
     return t?.lifecycle?.state === 'TRIAL_EXPIRED' ? t : null;
   }, 30_000);
+  // The job records the state first, then ends the sessions, then sends the emails: wait for the
+  // emails (its last step) before checking them and the sessions. Times out to [] -> the check fails.
+  const gMails =
+    (await waitFor(async () => {
+      const mails = (await call('GET', '/dev/outbox', { scanSkip: true })).json.data ?? [];
+      const sent = mails.some((m: any) => m.template === 'trial_expired' && m.to === 'owner@trialco.test') && mails.some((m: any) => m.template === 'trial_expired_admin');
+      return sent ? mails : null;
+    }, 30_000)) ?? [];
   const gStaffSession = await call('GET', '/v1/auth/sessions', { token: gStaffTok });
-  const gMails = (await call('GET', '/dev/outbox', { scanSkip: true })).json.data ?? [];
   check(
     'G: the job marks TRIAL_EXPIRED with a 14-day retention, ends the sessions, emails company + Super Admin; data and project kept',
     !!gExpired && Math.round((gExpired.lifecycle.retentionEndsAt.getTime() - gExpired.lifecycle.trialEndsAt.getTime()) / 86_400_000) === 14 &&

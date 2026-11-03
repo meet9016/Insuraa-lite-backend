@@ -6,7 +6,7 @@
 import { Router } from 'express';
 import { asyncHandler } from '../../../core/http/asyncHandler.js';
 import { validate } from '../../../core/middlewares/validate.middleware.js';
-import { AtlasAdminController } from './atlasAdmin.controller.js';
+import * as AtlasAdminController from './atlasAdmin.controller.js';
 import { listJobsQuery, registerOrganizationSchema, updateOrganizationSchema } from './atlasAdmin.validation.js';
 
 export const provisioningRoutes = Router();

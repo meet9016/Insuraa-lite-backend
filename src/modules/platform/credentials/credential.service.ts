@@ -33,60 +33,58 @@ const toEncrypted = (doc: Pick<ICredential, 'keyVersion' | 'iv' | 'tag' | 'ciphe
   ciphertext: doc.ciphertext,
 });
 
-export class CredentialService {
-  /** Encrypts and saves the secret for this owner and purpose, replacing any previous one. */
-  static async store(context: CredentialContext, plaintext: string, cipher: CredentialCipher = getCredentialCipher()) {
-    const encrypted = cipher.encrypt(plaintext, context);
-    const doc = await Credential.findOneAndUpdate(
-      { ownerId: context.ownerId, purpose: context.purpose },
-      { $set: { ...encrypted, rotatedAt: null }, $setOnInsert: { ownerId: context.ownerId, purpose: context.purpose } },
-      { upsert: true, returnDocument: 'after', runValidators: true }
-    ).lean();
-    return { id: doc!._id, keyVersion: doc!.keyVersion };
-  }
+/** Encrypts and saves the secret for this owner and purpose, replacing any previous one. */
+export const store = async (context: CredentialContext, plaintext: string, cipher: CredentialCipher = getCredentialCipher()) => {
+  const encrypted = cipher.encrypt(plaintext, context);
+  const doc = await Credential.findOneAndUpdate(
+    { ownerId: context.ownerId, purpose: context.purpose },
+    { $set: { ...encrypted, rotatedAt: null }, $setOnInsert: { ownerId: context.ownerId, purpose: context.purpose } },
+    { upsert: true, returnDocument: 'after', runValidators: true }
+  ).lean();
+  return { id: doc!._id, keyVersion: doc!.keyVersion };
+};
 
-  /** Decrypts the secret for this owner and purpose, or returns null when there is none. */
-  static async reveal(context: CredentialContext, cipher: CredentialCipher = getCredentialCipher()): Promise<string | null> {
-    const doc = await Credential.findOne({ ownerId: context.ownerId, purpose: context.purpose }).lean();
-    if (!doc) return null;
-    return cipher.decrypt(toEncrypted(doc), context);
-  }
+/** Decrypts the secret for this owner and purpose, or returns null when there is none. */
+export const reveal = async (context: CredentialContext, cipher: CredentialCipher = getCredentialCipher()): Promise<string | null> => {
+  const doc = await Credential.findOne({ ownerId: context.ownerId, purpose: context.purpose }).lean();
+  if (!doc) return null;
+  return cipher.decrypt(toEncrypted(doc), context);
+};
 
-  static async remove(context: CredentialContext): Promise<boolean> {
-    const result = await Credential.deleteOne({ ownerId: context.ownerId, purpose: context.purpose });
-    return result.deletedCount === 1;
-  }
+export const remove = async (context: CredentialContext): Promise<boolean> => {
+  const result = await Credential.deleteOne({ ownerId: context.ownerId, purpose: context.purpose });
+  return result.deletedCount === 1;
+};
 
-  static async countStale(cipher: CredentialCipher = getCredentialCipher()): Promise<number> {
-    return Credential.countDocuments({ keyVersion: { $ne: cipher.currentVersion } });
-  }
+export const countStale = async (cipher: CredentialCipher = getCredentialCipher()): Promise<number> => {
+  return Credential.countDocuments({ keyVersion: { $ne: cipher.currentVersion } });
+};
 
-  /** Re-encrypts records on older key versions with the current key. Safe to run repeatedly. */
-  static async rotateStale(options: { limit?: number } = {}, cipher: CredentialCipher = getCredentialCipher()): Promise<RotationResult> {
-    const stale = await Credential.find({ keyVersion: { $ne: cipher.currentVersion } })
-      .sort({ _id: 1 })
-      .limit(options.limit ?? 1000)
-      .lean();
-    const result: RotationResult = { stale: stale.length, rotated: 0, skipped: 0, failed: 0 };
-    for (const doc of stale) result[await CredentialService.rotateOne(doc, cipher)]++;
-    return result;
-  }
+/** Re-encrypts records on older key versions with the current key. Safe to run repeatedly. */
+export const rotateStale = async (options: { limit?: number } = {}, cipher: CredentialCipher = getCredentialCipher()): Promise<RotationResult> => {
+  const stale = await Credential.find({ keyVersion: { $ne: cipher.currentVersion } })
+    .sort({ _id: 1 })
+    .limit(options.limit ?? 1000)
+    .lean();
+  const result: RotationResult = { stale: stale.length, rotated: 0, skipped: 0, failed: 0 };
+  for (const doc of stale) result[await rotateOne(doc, cipher)]++;
+  return result;
+};
 
-  /**
-   * Re-encrypts one record as it was read. The update only matches if the record still has the
-   * same version and ciphertext, so a store() that happened in between is never overwritten.
-   */
-  static async rotateOne(doc: ICredential, cipher: CredentialCipher = getCredentialCipher()): Promise<'rotated' | 'skipped' | 'failed'> {
-    let next;
-    try {
-      next = cipher.reencrypt(toEncrypted(doc), { ownerId: doc.ownerId, purpose: doc.purpose });
-    } catch {
-      return 'failed';
-    }
-    const updated = await Credential.updateOne(
-      { _id: doc._id, keyVersion: doc.keyVersion, ciphertext: doc.ciphertext },
-      { $set: { ...next, rotatedAt: new Date() } }
-    );
-    return updated.modifiedCount === 1 ? 'rotated' : 'skipped';
+/**
+ * Re-encrypts one record as it was read. The update only matches if the record still has the
+ * same version and ciphertext, so a store() that happened in between is never overwritten.
+ */
+export const rotateOne = async (doc: ICredential, cipher: CredentialCipher = getCredentialCipher()): Promise<'rotated' | 'skipped' | 'failed'> => {
+  let next;
+  try {
+    next = cipher.reencrypt(toEncrypted(doc), { ownerId: doc.ownerId, purpose: doc.purpose });
+  } catch {
+    return 'failed';
   }
-}
+  const updated = await Credential.updateOne(
+    { _id: doc._id, keyVersion: doc.keyVersion, ciphertext: doc.ciphertext },
+    { $set: { ...next, rotatedAt: new Date() } }
+  );
+  return updated.modifiedCount === 1 ? 'rotated' : 'skipped';
+};

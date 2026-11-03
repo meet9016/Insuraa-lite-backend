@@ -7,7 +7,7 @@ import { Router } from 'express';
 import { asyncHandler } from '../../../core/http/asyncHandler.js';
 import { validate } from '../../../core/middlewares/validate.middleware.js';
 import { requirePermission } from '../../../core/middlewares/tenantContext.middleware.js';
-import { PolicyController } from './policy.controller.js';
+import * as PolicyController from './policy.controller.js';
 import { createPolicySchema, updatePolicySchema, policyStatusSchema, listPoliciesQuerySchema } from './policy.validation.js';
 
 const router = Router();

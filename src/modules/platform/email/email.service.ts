@@ -68,28 +68,26 @@ export interface SendEmailInput {
   related?: { type: string; id: string };
 }
 
-export class EmailService {
-  static async send(input: SendEmailInput): Promise<{ delivered: boolean }> {
-    const rendered = renderEmail(input.template, input.data);
-    const to = input.to.toLowerCase().trim();
-    let status: 'SENT' | 'FAILED' | 'SKIPPED' = transport.name === 'disabled' ? 'SKIPPED' : 'SENT';
-    let errorCode: string | null = null;
-    try {
-      await transport.send({ ...rendered, to, from: env.EMAIL_FROM, template: input.template, sentAt: new Date() });
-    } catch {
-      status = 'FAILED';
-      errorCode = 'EMAIL_DELIVERY_FAILED';
-    }
-    await EmailDelivery.create({
-      template: input.template,
-      to,
-      status,
-      transport: transport.name,
-      relatedType: input.related?.type ?? null,
-      relatedId: input.related?.id ?? null,
-      errorCode,
-    }).catch(() => undefined);
-    if (status === 'FAILED') console.warn(`✉️ Email "${input.template}" could not be delivered (will need a retry).`);
-    return { delivered: status === 'SENT' };
+export const send = async (input: SendEmailInput): Promise<{ delivered: boolean }> => {
+  const rendered = renderEmail(input.template, input.data);
+  const to = input.to.toLowerCase().trim();
+  let status: 'SENT' | 'FAILED' | 'SKIPPED' = transport.name === 'disabled' ? 'SKIPPED' : 'SENT';
+  let errorCode: string | null = null;
+  try {
+    await transport.send({ ...rendered, to, from: env.EMAIL_FROM, template: input.template, sentAt: new Date() });
+  } catch {
+    status = 'FAILED';
+    errorCode = 'EMAIL_DELIVERY_FAILED';
   }
-}
+  await EmailDelivery.create({
+    template: input.template,
+    to,
+    status,
+    transport: transport.name,
+    relatedType: input.related?.type ?? null,
+    relatedId: input.related?.id ?? null,
+    errorCode,
+  }).catch(() => undefined);
+  if (status === 'FAILED') console.warn(`✉️ Email "${input.template}" could not be delivered (will need a retry).`);
+  return { delivered: status === 'SENT' };
+};

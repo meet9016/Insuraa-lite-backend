@@ -32,7 +32,7 @@ import { currentState } from '../../modules/platform/tenants/tenantLifecycle.ser
 import { Membership } from '../../modules/platform/memberships/membership.model.js';
 import { hasRoleAtLeast, TenantRoleType } from '../../modules/platform/memberships/roles.js';
 import { effectivePermissions, Permission } from '../../modules/platform/memberships/permissions.js';
-import { AuditService } from '../../modules/platform/audit/audit.service.js';
+import * as AuditService from '../../modules/platform/audit/audit.service.js';
 import { authenticate, AuthenticateOptions } from './authenticate.middleware.js';
 import { tenantConnections } from '../db/tenantConnections.js';
 import { legacyModels, TenantModels } from '../db/tenantModels.js';

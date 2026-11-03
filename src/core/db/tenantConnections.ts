@@ -21,8 +21,8 @@ import { ApiError } from '../http/apiError.js';
 import { TenantModels, modelsFor } from './tenantModels.js';
 import { buildTenantUri, verifyTenantIdentity, TenantIdentityError, upgradeTenantDatabase } from './tenantDatabase.js';
 import { AtlasCluster } from '../../modules/platform/atlas/atlasCluster.model.js';
-import { CredentialService } from '../../modules/platform/credentials/credential.service.js';
-import { AuditService } from '../../modules/platform/audit/audit.service.js';
+import * as CredentialService from '../../modules/platform/credentials/credential.service.js';
+import * as AuditService from '../../modules/platform/audit/audit.service.js';
 
 const MAX_CONNECTIONS = 50;
 const IDLE_MS = 10 * 60 * 1000;
