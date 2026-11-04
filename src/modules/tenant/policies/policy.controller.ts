@@ -7,7 +7,8 @@ import { Types } from 'mongoose';
 import { ApiResponse } from '../../../core/http/apiResponse.js';
 import { validatedQuery } from '../../../core/http/validatedRequest.js';
 import * as PolicyService from './policy.service.js';
-import { ListPoliciesQuery } from './policy.validation.js';
+import { ListPoliciesQuery, PolicyFilters } from './policy.validation.js';
+import { sendCsv } from '../../../core/http/csv.js';
 
 const actor = (req: Request) => new Types.ObjectId(req.auth!.sub);
 
@@ -29,6 +30,15 @@ export const create = async (req: Request, res: Response): Promise<void> => {
 export const list = async (req: Request, res: Response): Promise<void> => {
   const r = await PolicyService.list(validatedQuery<ListPoliciesQuery>(req));
   ApiResponse.success(res, 'Policies', r.policies, { page: r.page, limit: r.limit, total: r.total, totalPages: r.totalPages });
+};
+
+export const exportCsv = async (req: Request, res: Response): Promise<void> => {
+  const { rows, truncated } = await PolicyService.exportRows(validatedQuery<PolicyFilters>(req));
+  sendCsv(res, `policies-${new Date().toISOString().slice(0, 10)}.csv`, rows, truncated);
+};
+
+export const assignAgent = async (req: Request, res: Response): Promise<void> => {
+  ApiResponse.success(res, req.body.agentId ? 'Agent assigned' : 'Agent removed', await PolicyService.assignAgent(String(req.params.id), req.body.agentId, actor(req)));
 };
 
 export const summary = async (_req: Request, res: Response): Promise<void> => {

@@ -30,12 +30,21 @@
  * Masked values (mobile, email): never prefilled; the user enters them in full.
  * Insurance company / plan: matched with the company's own list; when not there, the printed name is
  * proposed as a new entry (`newInsuranceCompany` / `newCompanyPlan`), added when the policy is saved.
+ * Family group (matches.familyGroups, when the user may read family groups): households the
+ * policyholder, insured persons, nominee and contact details point to (familyMatch.service.ts).
+ * Agent (matches.agent, when the user may assign agents): the printed agent / intermediary compared
+ * with the Agent Master (agent.match.ts); prefill.agentId only for one clear match (same code or
+ * mobile). The printed agent details are kept on the policy as printed (intermediary).
+ * All of these are suggestions: nothing is linked or assigned until the user saves.
  */
 import { Types } from 'mongoose';
 import { escapeRegex } from '../../../core/validation/common.js';
 import { tenantModels } from '../../../core/db/tenantModels.js';
 import { IExtractionJob } from '../../platform/extractions/extractionJob.model.js';
 import { insurerKey, planKey } from '../insurers/insurer.model.js';
+import { getContext } from '../../../core/context/requestContext.js';
+import { FamilySuggestion, suggestGroups } from '../familyGroups/familyMatch.service.js';
+import { AgentCandidate, suggestAgents } from '../agents/agent.match.js';
 
 export type FieldStatus = 'FOUND' | 'NOT_FOUND' | 'NOT_APPLICABLE' | 'MASKED' | 'NEEDS_REVIEW';
 export interface FieldInfo {
@@ -129,6 +138,8 @@ export interface PolicyPrefill {
     autoCustomerId: string | null;
     insurer: { extractedName: string | null; matchedId: string | null; candidates: { id: string; name: string }[] };
     plan: { extractedName: string | null; matchedId: string | null; candidates: { id: string; name: string }[] };
+    familyGroups: FamilySuggestion[];
+    agent: { extracted: { name: string | null; code: string | null; phone: string | null; imdName: string | null }; candidates: AgentCandidate[]; autoAgentId: string | null } | null;
   };
 }
 
@@ -354,6 +365,29 @@ export const buildPolicyPrefill = async (job: IExtractionJob): Promise<PolicyPre
   prefill.newInsuranceCompany ??= '';
   prefill.newCompanyPlan ??= '';
 
+  // Family group and agent suggestions (only for users who may use them).
+  const permissions = getContext()?.permissions ?? [];
+  const str = (k: string) => (typeof data[k] === 'string' ? (data[k] as string) : null);
+  const familyGroups = permissions.includes('familyGroups.read')
+    ? await suggestGroups({
+        people: [
+          { name: str('customer_name'), role: 'policyholder' as const },
+          ...persons.map((p) => ({ name: p.name, relationship: p.relationship ? String(p.relationship) : null, role: 'insured' as const })),
+          { name: str('nominee_name'), relationship: str('nominee_relationship'), role: 'nominee' as const },
+        ],
+        mobile,
+        email: str('customer_email'),
+        customerIds: strong.map((c) => c.id),
+      })
+    : [];
+  const agent = permissions.includes('policies.assign') ? await suggestAgents({ name: str('intermediary_name'), code: str('intermediary_code'), phone: str('intermediary_phone') }) : null;
+  prefill.agentId = agent?.autoAgentId ?? '';
+  if (agent?.candidates.length) {
+    fields.agentId = agent.autoAgentId
+      ? { status: 'NEEDS_REVIEW', note: `Matched to ${agent.candidates[0].name} (${agent.candidates[0].reasons.map((r) => r.text).join(' ')}). Check it.` }
+      : { status: 'NEEDS_REVIEW', note: 'Possible agents found from the printed agent details. Choose one, or leave it unassigned.' };
+  }
+
   return {
     prefill,
     fields,
@@ -362,6 +396,8 @@ export const buildPolicyPrefill = async (job: IExtractionJob): Promise<PolicyPre
       autoCustomerId,
       insurer: { extractedName: insurerName, matchedId: matchedCompany?._id.toString() ?? null, candidates: companyCandidates.map((c) => ({ id: c._id.toString(), name: c.name })) },
       plan: { extractedName: planName, matchedId: matchedPlan?._id.toString() ?? null, candidates: planCandidates.map((p) => ({ id: p._id.toString(), name: p.name })) },
+      familyGroups,
+      agent,
     },
   };
 };

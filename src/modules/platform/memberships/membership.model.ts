@@ -23,8 +23,15 @@ export interface IMembership {
   permissionGrants: Permission[];
   /** Permissions removed from the role defaults in THIS organization. */
   permissionDenials: Permission[];
-  status: 'invited' | 'active' | 'disabled';
+  /** suspended: switched off for now (e.g. an inactive agent), can be reactivated; disabled: removed. */
+  status: 'invited' | 'active' | 'suspended' | 'disabled';
   invitedBy?: Types.ObjectId | null;
+  /**
+   * Agents created in the Agent Master before they had a login: the agent id their policies,
+   * follow-ups and commissions already use (StaffProfile.userId). Set when they accept the login
+   * invitation; their agent id in this organization is agentRef instead of userId.
+   */
+  agentRef?: Types.ObjectId | null;
   joinedAt?: Date;
   createdAt: Date;
   updatedAt: Date;
@@ -38,8 +45,9 @@ const membershipSchema = new Schema<IMembership>(
     permissions: { type: [String], default: [] },
     permissionGrants: { type: [{ type: String, enum: PERMISSIONS }], default: [] },
     permissionDenials: { type: [{ type: String, enum: PERMISSIONS }], default: [] },
-    status: { type: String, enum: ['invited', 'active', 'disabled'], default: 'active' },
+    status: { type: String, enum: ['invited', 'active', 'suspended', 'disabled'], default: 'active' },
     invitedBy: { type: Schema.Types.ObjectId, ref: 'User', default: null },
+    agentRef: { type: Schema.Types.ObjectId, default: null },
     joinedAt: Date,
   },
   { timestamps: true, toJSON: { versionKey: false } }
@@ -49,5 +57,10 @@ const membershipSchema = new Schema<IMembership>(
 membershipSchema.index({ userId: 1, tenantId: 1 }, { unique: true });
 // Team page: "who works in this tenant?"
 membershipSchema.index({ tenantId: 1, role: 1 });
+// One login per Agent Master record.
+membershipSchema.index({ tenantId: 1, agentRef: 1 }, { unique: true, partialFilterExpression: { agentRef: { $type: 'objectId' } } });
 
 export const Membership: Model<IMembership> = model<IMembership>('Membership', membershipSchema);
+
+/** The id a member is known by as an agent in this organization. */
+export const agentIdOf = (m: Pick<IMembership, 'userId' | 'agentRef'>): Types.ObjectId => m.agentRef ?? m.userId;

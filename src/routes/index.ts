@@ -23,6 +23,10 @@ import { claimRoutes } from '../modules/tenant/claims/claim.routes.js';
 import { tenantBillingRoutes } from '../modules/tenant/billing/billing.routes.js';
 import { extractionRoutes } from '../modules/tenant/extractions/extraction.routes.js';
 import { insurerRoutes } from '../modules/tenant/insurers/insurer.routes.js';
+import { agentRoutes } from '../modules/tenant/agents/agent.routes.js';
+import { followUpRoutes } from '../modules/tenant/followups/followUp.routes.js';
+import { familyGroupRoutes } from '../modules/tenant/familyGroups/familyGroup.routes.js';
+import { commissionRoutes } from '../modules/tenant/commissions/commission.routes.js';
 import { superAdminRoutes } from '../modules/super-admin/superAdmin.routes.js';
 import { outbox } from '../modules/platform/email/email.service.js';
 import { smsOutbox } from '../modules/platform/integrations/sms.service.js';
@@ -56,6 +60,11 @@ app.use('/team', teamRoutes);
 app.use('/policy-extractions', extractionRoutes);
 // The company's own insurance companies and plans (policy form selects).
 app.use('/insurers', insurerRoutes);
+// Agents (members with the agent role), policy follow-ups, family groups and commission records.
+app.use('/agents', agentRoutes);
+app.use('/follow-ups', followUpRoutes);
+app.use('/family-groups', familyGroupRoutes);
+app.use('/commissions', commissionRoutes);
 router.use('/v1/app', app);
 
 // ---- Super admin: platform token required ----

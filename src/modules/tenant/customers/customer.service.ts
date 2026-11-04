@@ -1,6 +1,7 @@
 /**
  * Customer business logic for the current tenant: create (with plan-limit check), list with
- * search and paging, get, update and delete.
+ * search and paging, get, update and delete. A masked mobile number never replaces a full one on
+ * update (the full number is kept).
  *
  * Models come from tenantModels(): the tenant's own database (READY) or the shared legacy
  * collection (LEGACY_SHARED), chosen by tenantContext from the verified token and membership.
@@ -15,6 +16,7 @@ import { getTenantId } from '../../../core/context/requestContext.js';
 import { tenantModels } from '../../../core/db/tenantModels.js';
 import { attachUsers } from '../../../core/db/creators.js';
 import * as TenantService from '../../platform/tenants/tenant.service.js';
+import { mobileKeys, parseMobile } from '../../../core/validation/contact.js';
 import { ICustomer } from './customer.model.js';
 import { CreateCustomerInput, UpdateCustomerInput, ListCustomersQuery } from './customer.validation.js';
 
@@ -84,6 +86,15 @@ export const update = async (id: string, input: UpdateCustomerInput) => {
     }
   }
   if (input.dateOfBirth) update.dateOfBirth = new Date(input.dateOfBirth);
+  if (input.phone !== undefined) {
+    // A masked number (e.g. from a policy PDF) never replaces a full one already on record.
+    const current = await Customer.findById(id).select('phone').lean();
+    if (!current) throw ApiError.notFound('Customer not found');
+    const incoming = parseMobile(input.phone);
+    const existing = parseMobile(current.phone);
+    if (incoming?.masked && existing && !existing.masked) delete update.phone;
+    else Object.assign(update, mobileKeys(input.phone));
+  }
 
   const updated = await Customer.findByIdAndUpdate(id, { $set: update, ...(Object.keys(unset).length ? { $unset: unset } : {}) }, { returnDocument: 'after', runValidators: true }).lean();
   if (!updated) throw ApiError.notFound('Customer not found');

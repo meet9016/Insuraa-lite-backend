@@ -10,9 +10,16 @@
  * databases are updated once by tenantDatabase.ts, schema version 2).
  * `Customer` (the model on the shared platform connection) remains for legacy tenants, the data
  * migration and tests; request code uses tenantModels().
+ *
+ * Mobile: `phone` is kept as entered or printed, also when a PDF masks it ("XXXXXX9901").
+ * phoneDigits (full 10-digit number, null when masked), phoneLast4 and phoneMasked are derived
+ * from it on every save (and by customer.service on updates) for matching customers and families.
+ * familySuggestionIgnoredKey: the household suggestion this customer was in when someone chose
+ * "Ignore" (familyMatch.service.ts); the suggestion comes back only if the household changes.
  */
 import { Schema, model, Types, Model } from 'mongoose';
 import { tenantScopePlugin } from '../../../core/db/tenantScope.plugin.js';
+import { mobileKeys } from '../../../core/validation/contact.js';
 
 export interface ICustomer {
   _id: Types.ObjectId;
@@ -20,6 +27,10 @@ export interface ICustomer {
   name: string;
   email?: string;
   phone: string;
+  phoneDigits?: string | null;
+  phoneLast4?: string | null;
+  phoneMasked?: boolean;
+  familySuggestionIgnoredKey?: string | null;
   dateOfBirth?: Date;
   gender?: 'Male' | 'Female' | 'Other';
   address?: {
@@ -45,6 +56,10 @@ export const customerSchema = new Schema<ICustomer>(
       match: [/^\S+@\S+\.\S+$/, 'Please provide a valid email address'],
     },
     phone: { type: String, required: [true, 'Customer phone number is required'], trim: true },
+    phoneDigits: { type: String, default: null },
+    phoneLast4: { type: String, default: null },
+    phoneMasked: { type: Boolean, default: false },
+    familySuggestionIgnoredKey: { type: String, default: null },
     dateOfBirth: Date,
     gender: { type: String, enum: ['Male', 'Female', 'Other'] },
     address: {
@@ -63,10 +78,17 @@ export const customerSchema = new Schema<ICustomer>(
 // Adds tenantId + automatic tenant filtering on every query.
 customerSchema.plugin(tenantScopePlugin);
 
+customerSchema.pre('validate', function () {
+  if (this.isModified('phone') || this.phoneLast4 === undefined) Object.assign(this, mobileKeys(this.phone));
+});
+
 // tenantId is always the first field: each query reads only that client's slice.
 // Unique per client (not globally), only among customers that have an email.
 customerSchema.index({ tenantId: 1, email: 1 }, { unique: true, partialFilterExpression: { email: { $type: 'string' } } });
 customerSchema.index({ tenantId: 1, status: 1, createdAt: -1 });
 customerSchema.index({ tenantId: 1, phone: 1 });
+// Matching customers and households by mobile number.
+customerSchema.index({ tenantId: 1, phoneDigits: 1 });
+customerSchema.index({ tenantId: 1, phoneLast4: 1 });
 
 export const Customer: Model<ICustomer> = model<ICustomer>('Customer', customerSchema);

@@ -81,8 +81,10 @@ export const remove = async (tenantId: Types.ObjectId, actor: TeamActor, members
   if (membership.userId.equals(actor.id)) throw ApiError.badRequest('You cannot remove yourself.');
   if (!hasRoleAtLeast(actor.role, membership.role)) throw ApiError.forbidden('You cannot remove someone with a higher role.');
 
+  const wasActive = membership.status === 'active';
   membership.status = 'disabled';
   await membership.save();
-  await TenantService.releaseQuota(tenantId, 'users');
+  // A suspended member's seat was already given back when they were suspended.
+  if (wasActive) await TenantService.releaseQuota(tenantId, 'users');
   await record(actor, 'tenant.membership.deactivated', membershipId, tenantId);
 };

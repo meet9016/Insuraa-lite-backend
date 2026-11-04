@@ -79,7 +79,13 @@ src/
       extractions/       AI policy extraction: jobs, credit ledger, temp file store, PDF thread, OpenAI client, prompts
     tenant/insurers/     the company's own insurance companies and plans
     tenant/extractions/  upload routes and the policy-form prefill (prefill.ts)
-    tenant/policies/     policies, incl. FRD 8.2 fields and attached PDFs (policyDocuments.ts)
+    tenant/policies/     policies, incl. FRD 8.2 fields and attached PDFs (policyDocuments.ts); policyAccess.ts =
+                         which policies the member may see (agents: only their own); filters, CSV export, assign agent
+    tenant/agents/       Agent Master: agents and sub-agents (records with or without a login), hierarchy,
+                         activate / deactivate, business figures, PDF agent matching (agent.match.ts)
+    tenant/followups/    follow-ups of a policy (schedule, complete, reschedule, cancel; overdue; calendar)
+    tenant/familyGroups/ family groups (households), members, policies; recommendations (familyMatch.service.ts)
+    tenant/commissions/  commission records (commission.calc.ts: paise and basis points), approval and payment
     tenant/              each client's own data: customers, policies, claims, staff, team, billing view
     super-admin/         /v1/platform router, dashboard and system info
   jobs/                  lifecycle.job.ts (trials, retention, paid plans; every 5 min), provisioning.worker.ts
@@ -118,7 +124,41 @@ objects with real state or a lifecycle. Details, tenant vs platform models and t
 4. Limits: `TenantService.consumeQuota(tenantId, 'customers')` / `releaseQuota` for plan limits;
    `EntitlementService.consume(tenantId, 'policies' | 'aiCredits')` for trial allowances.
 5. Lifecycle state changes only through `TenantLifecycleService.transition()`.
-6. Money in paise (integers). Dates in UTC.
+6. Money in paise (integers). Dates in UTC. Percentages that affect money (commission, TDS) in basis points.
+7. Anything that reads policies, or data hanging off a policy, applies `policyScope()` /
+   `findAccessiblePolicy()` (policies/policyAccess.ts): an agent sees only the policies assigned to them.
+
+## Agents and the agent role
+
+- Role `agent` (rank between staff and viewer). Defaults: `policies.read`, `policies.team`,
+  `followups.read`, `followups.manage`, `commissions.read`; an agent can never hold more than these
+  plus `policies.update` (grants beyond that are ignored, `permissions.ts`). Agents never hold
+  `policies.create`, so the PDF upload / extraction API and policy creation refuse them (403).
+- Agent Master (`/agents`): an agent or sub-agent is a record (StaffProfile `isAgent`) with name,
+  email, mobile, pincode, agent code (unique per company), parent agent and joining date. Its id is
+  the AGENT ID used by `policy.agentId`, commissions and follow-ups, so policies can be assigned
+  before the agent has a login. A login comes from an invitation: `POST /agents/:id/invite` (or
+  "Send login invitation" when creating); on acceptance the membership gets `agentRef` = that id.
+  Agents who join from the Team page (`POST /v1/app/team/invitations`) use their user id. One login
+  can be an agent of several companies; login then returns `select_tenant` (company picker).
+- Hierarchy: one level. A sub-agent reports to a main agent (`parentAgentId`); a parent must be an
+  active agent of the same company who reports to nobody; an agent with sub-agents can't get a
+  parent. With `policies.team` a parent agent also sees their sub-agents' policies and follow-ups.
+- `tenantContext()` puts the agent id (`agentRef` or user id) and the visible agent ids (self +
+  sub-agents) in the request context; `policyAccess.ts` limits every policy query to those ids
+  (list, details, documents, export, summary, follow-ups). Commission records stay each agent's own.
+- Assigning: `POST /v1/app/policies/:id/agent` (`policies.assign`; only an ACTIVE agent of the same
+  company; recorded in the policy history and the audit log). Deactivating an agent
+  (`POST /v1/app/agents/:userId/status`) suspends the membership: access ends on the next request.
+
+| Endpoints (all under `/api/v1/app`) | |
+| --- | --- |
+| `GET /policies` filters | `search, status, type, subProduct, agentId (or none), insuranceCompanyId, imd, familyGroupId, fy (2025-26), issueFrom/To, startFrom/To, endFrom/To`; `GET /policies/export` = same filters as CSV |
+| `/agents` | `GET /?status=&kind=main\|sub&parentId=&search=`, `POST /` (create sub-agent), `GET /options`, `GET /me/dashboard` (agents), `GET /:userId`, `PUT /:userId/profile`, `POST /:userId/status`, `POST /:userId/invite`, `DELETE /:userId` (unused records only) |
+| `/follow-ups` | `GET /?view=today\|pending\|overdue\|open\|completed\|cancelled\|all&type=&priority=` (today = later today, pending = tomorrow on, overdue = time passed; never overlapping), `GET /calendar?month=` (counts + events), `POST /`, `PATCH /:id`, `POST /:id/complete\|cancel\|reschedule` |
+| `/family-groups` | CRUD (create can link `policyIds`), `GET /summary`, `GET /export`, `GET /discover` + `POST /discover/ignore` (suggested households), `POST /suggestions` (families for a person / policy), `POST /people-suggestions`, `GET /:id/suggestions`, `POST/PUT/DELETE /:id/members[/:memberId]`, `POST /:id/primary-member`, `POST /:id/policies`, `DELETE /:id/policies/:policyId` |
+| `/policies/:id/status` | `{ status: 'Active' }` only (activate a draft). Marking Lapsed / Cancelled was removed; older records keep their status. |
+| `/commissions` | `GET /`, `GET /by-agent`, `GET /export`, `GET /policy/:policyId`, `GET /:id`, `POST /`, `PATCH /:id` (Pending only), `POST /:id/status` |
 
 ## Error codes the frontends handle
 
@@ -159,7 +199,9 @@ PowerShell: write the separator quoted there, `npm run tenants:migrate-lifecycle
 | `npm test` | All suites below (5–10 minutes) |
 | `npm run test:unit` | Services, provisioning, lifecycle, registration, deletion, refresh, Atlas client guards |
 | `npm run test:integration` | Tenant isolation, background jobs |
-| `npm run test:e2e` | Login, roles, invitations, registration, two clients kept apart (HTTP) |
+| `npm run test:e2e` | Login, roles, invitations, registration, two clients kept apart; then the agents and sub-agents tests (HTTP) |
+| `npm run test:agents` | Agents only (HTTP): company picker, agent-only policy visibility, cross-company and deactivation checks |
+| `npm run test:sub-agents` | Agent Master (HTTP): sub-agents without a login, invitations linked to the record, parent / sub-agent visibility, agents can't upload, removed status actions, family groups |
 | `npm run test:workflow` | The whole system over HTTP with a mock Atlas (scenarios A–G) |
 
 ## Configuration files
@@ -172,3 +214,17 @@ PowerShell: write the separator quoted there, `npm run tenants:migrate-lifecycle
 | `.env.example` | Every environment variable with safe placeholders (copy to `.env`; never commit `.env`) |
 | `HOW-IT-WORKS.md` | How the system works, for developers |
 | `Insuraa-Lite.postman_collection.json` | Old Postman collection. **Out of date**: it lists the pre-multi-tenant endpoints |
+
+## Family recommendations and masked contact details
+
+- Mobile numbers are compared normalised (`core/validation/contact.ts`): `+91 98765-43210` = `9876543210`.
+  Customers store the number as entered or printed (`phone`, also when masked, e.g. `XXXXXX9901`)
+  plus `phoneDigits` (full number or null), `phoneLast4` and `phoneMasked`. A masked number never
+  replaces a full one on update. Masked emails are not used.
+- `familyMatch.service.ts` scores households: strong (already a member, another policy in the
+  family, same full mobile, same email) -> High; two supporting (masked digits that fit a family
+  number, an insured person / nominee / policyholder with a member's name) -> Medium; one -> Low.
+  A surname alone is never suggested. Suggestions never link, merge or create anything.
+- The PDF review form (`prefill.ts`) gets `matches.familyGroups` and `matches.agent` (printed agent
+  code / mobile / name / earlier assignments). Only one clear agent match (same code or mobile) is
+  pre-selected; the printed agent details are kept on the policy as printed.

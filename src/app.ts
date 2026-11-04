@@ -38,6 +38,8 @@ export const createApp = (): Application => {
       methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
       // Idempotency-Key: policy PDF uploads (a retried upload returns the same job, no second charge).
       allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'X-Tenant-Id', 'X-CSRF-Protection', 'Idempotency-Key'],
+      // Exports: the file name, and whether the file holds only the first rows (core/http/csv.ts).
+      exposedHeaders: ['Content-Disposition', 'X-Export-Truncated'],
     })
   );
 

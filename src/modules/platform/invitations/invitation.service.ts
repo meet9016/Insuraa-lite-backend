@@ -11,6 +11,9 @@
  *   (PENDING -> ACCEPTED), so two parallel accepts can't both succeed, and everything rolls back
  *   if the organization is suspended, the person is already a member, or the user limit is reached.
  * - An invitation never changes the role of an existing active membership.
+ * - An agent invitation can carry agentRef (an Agent Master record made before the agent had a
+ *   login): the membership created on acceptance keeps it, so the policies, follow-ups and
+ *   commissions already recorded for that agent are theirs at once. One login per record.
  */
 import crypto from 'node:crypto';
 import { ClientSession, Types } from 'mongoose';
@@ -81,7 +84,7 @@ const sendEmail = async (inv: IInvitation, token: string, tenant: ITenant, invit
 };
 
 /** Creates and emails an invitation. Same response whether or not the email has an account. */
-export const create = async (tenantId: Types.ObjectId, inviter: Inviter, input: { email: string; role: TenantRoleType }) => {
+export const create = async (tenantId: Types.ObjectId, inviter: Inviter, input: { email: string; role: TenantRoleType; agentRef?: Types.ObjectId | null }) => {
   const email = input.email.toLowerCase().trim();
   const tenant = await Tenant.findById(tenantId).lean();
   if (!tenant) throw ApiError.notFound('Organization not found.');
@@ -96,6 +99,8 @@ export const create = async (tenantId: Types.ObjectId, inviter: Inviter, input: 
   // Only facts about THIS organization are revealed: already a member / already invited.
   const user = await User.findOne({ email }).select('_id isSuperAdmin').lean();
   if (user?.isSuperAdmin) throw ApiError.badRequest('This email cannot be invited.');
+  if (input.agentRef && input.role !== TenantRole.AGENT) throw ApiError.badRequest('Only agents can be linked to an agent record.');
+  if (input.agentRef && (await Membership.exists({ tenantId, agentRef: input.agentRef }))) throw ApiError.conflict('This agent already has a login.', 'ALREADY_MEMBER');
   if (user && (await Membership.exists({ userId: user._id, tenantId, status: 'active' }))) {
     throw ApiError.conflict('This person is already a member of your organization.', 'ALREADY_MEMBER');
   }
@@ -108,6 +113,7 @@ export const create = async (tenantId: Types.ObjectId, inviter: Inviter, input: 
       tenantId,
       email,
       role: input.role,
+      agentRef: input.agentRef ?? null,
       invitedBy: inviter.userId,
       tokenHash: hashToken(token),
       expiresAt: new Date(Date.now() + INVITATION_TTL_MS),
@@ -247,15 +253,19 @@ export const accept = async (input: AcceptInput): Promise<{ user: IUser; tenantI
       // Never change an existing member's role through an invitation.
       throw ApiError.conflict('You are already a member of this organization.', 'ALREADY_MEMBER');
     }
+    if (invitation.agentRef && (await Membership.exists({ tenantId: tenant._id, agentRef: invitation.agentRef }).session(session))) {
+      throw ApiError.conflict('This agent already has a login.', 'ALREADY_MEMBER');
+    }
     await TenantService.consumeQuota(tenant._id, 'users', 1, session);
     if (existing) {
       existing.status = 'active';
       existing.role = invitation.role;
       existing.invitedBy = invitation.invitedBy;
       existing.joinedAt = now;
+      if (invitation.agentRef) existing.agentRef = invitation.agentRef;
       await existing.save({ session });
     } else {
-      await Membership.create([{ userId: user._id, tenantId: tenant._id, role: invitation.role, status: 'active', invitedBy: invitation.invitedBy, joinedAt: now }], { session });
+      await Membership.create([{ userId: user._id, tenantId: tenant._id, role: invitation.role, status: 'active', invitedBy: invitation.invitedBy, joinedAt: now, agentRef: invitation.agentRef ?? null }], { session });
     }
     if (invitation.role === TenantRole.OWNER) {
       if (tenant.ownerUserId && !tenant.ownerUserId.equals(user._id)) throw ApiError.conflict('This organization already has an owner.');

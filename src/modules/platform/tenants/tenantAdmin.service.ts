@@ -45,7 +45,8 @@ export const setMembershipStatus = async (tenantId: string, membershipId: string
   const from = membership.status;
   membership.status = status;
   await membership.save();
-  if (status === 'disabled') await TenantService.releaseQuota(new Types.ObjectId(tenantId), 'users');
+  // A suspended member's seat was already given back when they were suspended.
+  if (status === 'disabled' && from === 'active') await TenantService.releaseQuota(new Types.ObjectId(tenantId), 'users');
   await AuditService.record({
     actor: { kind: 'user', id: actorId },
     action: status === 'active' ? 'platform.membership.reactivated' : 'platform.membership.deactivated',

@@ -1,6 +1,8 @@
 /**
- * Tenant roles and their order (owner > admin > manager > staff > viewer).
+ * Tenant roles and their order (owner > admin > manager > staff > agent > viewer).
  * Used by the membership model, team validation and requireRole().
+ * An agent sells policies for the company and sees ONLY the policies assigned to them (and their
+ * follow-ups and commissions); the scope is applied on the server (policies/policyAccess.ts).
  */
 /** Roles inside ONE tenant. Super admin is not a tenant role (see user.isSuperAdmin). */
 export const TenantRole = {
@@ -8,6 +10,7 @@ export const TenantRole = {
   ADMIN: 'admin',
   MANAGER: 'manager',
   STAFF: 'staff',
+  AGENT: 'agent',
   VIEWER: 'viewer',
 } as const;
 
@@ -21,6 +24,7 @@ export const ROLE_RANK: Record<TenantRoleType, number> = {
   admin: 40,
   manager: 30,
   staff: 20,
+  agent: 15,
   viewer: 10,
 };
 

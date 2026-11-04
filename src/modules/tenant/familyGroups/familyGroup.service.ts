@@ -1,0 +1,309 @@
+/**
+ * Family group business logic for the current tenant.
+ *
+ * - Group names are unique in the organization (case-insensitive).
+ * - Members: one "Self" per group; no duplicates (the same customer twice, or the same name with the
+ *   same date of birth / both without one). A member linked to a customer must be a customer of
+ *   THIS organization (looked up through the tenant models, so another company's id is not found).
+ * - Policies are linked through policy.familyGroupId (assignPolicy / removePolicy). A policy is in at
+ *   most one group; assigning it to another group moves it (recorded in the policy history).
+ *   Membership and the policy's insured persons are kept separate: nothing here changes a policy's
+ *   insured persons or a customer's record.
+ * - Deleting a group unlinks its policies first (they are kept), then deletes the group.
+ * - One household can hold policies with different policyholders, insurers, products and contact
+ *   numbers. The primary member (primaryMemberId) is the household's main contact; relationships
+ *   are counted from the member marked Self.
+ * - A group can be created with policies already linked (policyIds), e.g. from a suggestion.
+ */
+import { Types } from 'mongoose';
+import { ApiError } from '../../../core/http/apiError.js';
+import { getContext } from '../../../core/context/requestContext.js';
+import { tenantModels } from '../../../core/db/tenantModels.js';
+import { attachUsers } from '../../../core/db/creators.js';
+import { escapeRegex } from '../../../core/validation/common.js';
+import * as AuditService from '../../platform/audit/audit.service.js';
+import { assertObjectId } from '../policies/policyAccess.js';
+import { effectiveStatus } from '../policies/policy.service.js';
+import { FamilyMember, IFamilyGroup } from './familyGroup.model.js';
+import { agentRefs } from '../agents/agent.directory.js';
+import { FamilyGroupInput, ListFamilyGroupsQuery, MemberInput } from './familyGroup.validation.js';
+
+const keyOf = (name: string) => name.trim().toLowerCase().replace(/\s+/g, ' ');
+const sameName = (a: string, b: string) => keyOf(a) === keyOf(b);
+const day = (d?: Date | string | null) => (d ? new Date(d).toISOString().slice(0, 10) : '');
+
+const audit = (actorId: Types.ObjectId, action: string, groupId: Types.ObjectId, metadata: Record<string, unknown> = {}) =>
+  AuditService.record({
+    actor: { kind: 'user', id: actorId.toString() },
+    action: `tenant.family_group.${action}`,
+    resourceType: 'FamilyGroup',
+    resourceId: groupId.toString(),
+    metadata: { tenantId: getContext()?.tenantId?.toString(), ...metadata },
+  });
+
+const load = async (id: string) => {
+  assertObjectId(id, 'family group');
+  const group = await tenantModels().FamilyGroup.findById(id);
+  if (!group) throw ApiError.notFound('Family group not found');
+  return group;
+};
+
+const duplicateName = (error: unknown) => {
+  if ((error as { code?: number }).code === 11000) return ApiError.conflict('A family group with this name already exists.', 'DUPLICATE');
+  return error;
+};
+
+/** Checks a member against the group's other members and the customer list. */
+const checkMember = async (members: FamilyMember[], input: MemberInput, exceptId?: string) => {
+  const others = members.filter((m) => m._id.toString() !== exceptId);
+  if (input.relationship === 'Self' && others.some((m) => m.relationship === 'Self')) throw ApiError.badRequest('This group already has a member marked Self.', 'DUPLICATE_MEMBER');
+  if (input.customerId) {
+    if (!(await tenantModels().Customer.exists({ _id: new Types.ObjectId(input.customerId) }))) throw ApiError.badRequest('Customer not found in this organization.', 'CUSTOMER_NOT_FOUND');
+    if (others.some((m) => m.customerId?.toString() === input.customerId)) throw ApiError.conflict('This customer is already a member of the group.', 'DUPLICATE_MEMBER');
+  }
+  if (others.some((m) => sameName(m.name, input.name) && day(m.dateOfBirth) === (input.dateOfBirth ?? ''))) {
+    throw ApiError.conflict('A member with this name and date of birth is already in the group.', 'DUPLICATE_MEMBER');
+  }
+};
+
+const memberValues = (input: MemberInput) => ({
+  name: input.name,
+  relationship: input.relationship,
+  gender: input.gender ?? null,
+  dateOfBirth: input.dateOfBirth ? new Date(input.dateOfBirth) : null,
+  mobile: input.mobile || null,
+  email: input.email || null,
+  customerId: input.customerId ? new Types.ObjectId(input.customerId) : null,
+  notes: input.notes || null,
+});
+
+export const list = async (q: ListFamilyGroupsQuery) => {
+  const { FamilyGroup, Policy } = tenantModels();
+  const filter: Record<string, unknown> = {};
+  if (q.search) {
+    const rx = new RegExp(escapeRegex(q.search.trim()), 'i');
+    filter.$or = [{ name: rx }, { primaryContactName: rx }, { primaryContactMobile: rx }, { secondaryMobile: rx }, { 'members.name': rx }, { 'members.mobile': rx }];
+  }
+  if (q.size === 'small') filter['members.2'] = { $exists: false };
+  if (q.size === 'large') filter['members.2'] = { $exists: true };
+  if (q.size === 'nopolicies') filter._id = { $nin: await Policy.distinct('familyGroupId', { familyGroupId: { $ne: null } }) };
+  const [rows, total] = await Promise.all([
+    FamilyGroup.find(filter).select('-phoneKeys -last4Keys -emailKeys -nameKeys').sort({ name: 1 }).skip((q.page - 1) * q.limit).limit(q.limit).lean(),
+    FamilyGroup.countDocuments(filter),
+  ]);
+  const counts = await Policy.aggregate<{ _id: Types.ObjectId; n: number }>([{ $match: { familyGroupId: { $in: rows.map((r) => r._id) } } }, { $group: { _id: '$familyGroupId', n: { $sum: 1 } } }]);
+  const byId = new Map(counts.map((c) => [c._id.toString(), c.n]));
+  return {
+    groups: rows.map((g) => ({ ...g, memberCount: g.members.length, policyCount: byId.get(g._id.toString()) ?? 0 })),
+    total,
+    page: q.page,
+    limit: q.limit,
+    totalPages: Math.ceil(total / q.limit),
+  };
+};
+
+export const get = async (id: string) => {
+  assertObjectId(id, 'family group');
+  const { FamilyGroup, Policy, Customer } = tenantModels();
+  const group = await FamilyGroup.findById(id).select('-phoneKeys -last4Keys -emailKeys -nameKeys').lean();
+  if (!group) throw ApiError.notFound('Family group not found');
+  const policies = await Policy.find({ familyGroupId: group._id })
+    .select('policyNumber type insurer planName premiumPaise sumInsuredPaise startDate endDate status customerId agentId insuredPersons')
+    .sort({ endDate: 1 })
+    .lean();
+  const memberCustomers = group.members.map((m) => m.customerId).filter((c): c is Types.ObjectId => !!c);
+  const [customers, agents] = await Promise.all([
+    Customer.find({ _id: { $in: [...policies.map((p) => p.customerId), ...memberCustomers] } }).select('name phone email').lean(),
+    agentRefs(policies.map((p) => p.agentId)),
+  ]);
+  const byId = new Map(customers.map((c) => [c._id.toString(), { _id: c._id, name: c.name, phone: c.phone, email: c.email ?? null }]));
+  const [withUsers] = await attachUsers([{ ...group }], ['createdBy', 'updatedBy']);
+  return {
+    ...withUsers,
+    members: group.members.map((m) => ({ ...m, customer: m.customerId ? (byId.get(m.customerId.toString()) ?? null) : null })),
+    policies: policies.map((p) => ({
+      ...p,
+      insuredPersons: (p.insuredPersons ?? []).map((ip) => ({ name: ip.name, relationship: ip.relationship ?? null })),
+      effectiveStatus: effectiveStatus(p),
+      customer: byId.get(p.customerId.toString()) ?? null,
+      agent: p.agentId ? (agents.get(p.agentId.toString()) ?? null) : null,
+    })),
+  };
+};
+
+/** Figures for the Family Groups page (all from stored records). */
+export const summary = async () => {
+  const { FamilyGroup, Policy } = tenantModels();
+  const [groups, linked, unassigned] = await Promise.all([
+    FamilyGroup.aggregate<{ families: number; members: number }>([{ $group: { _id: null, families: { $sum: 1 }, members: { $sum: { $size: '$members' } } } }]),
+    Policy.countDocuments({ familyGroupId: { $ne: null } }),
+    Policy.countDocuments({ $or: [{ familyGroupId: null }, { familyGroupId: { $exists: false } }], status: { $ne: 'Cancelled' } }),
+  ]);
+  const families = groups[0]?.families ?? 0;
+  const members = groups[0]?.members ?? 0;
+  return { families, members, linkedPolicies: linked, policiesWithoutFamily: unassigned, averageSize: families ? Math.round((members / families) * 10) / 10 : 0 };
+};
+
+/** Rows for the CSV export: one per member (a group without members gets one row). */
+export const exportRows = async () => {
+  const { FamilyGroup, Policy } = tenantModels();
+  const groups = await FamilyGroup.find({}).sort({ name: 1 }).limit(5000).lean();
+  const counts = await Policy.aggregate<{ _id: Types.ObjectId; n: number }>([{ $match: { familyGroupId: { $in: groups.map((g) => g._id) } } }, { $group: { _id: '$familyGroupId', n: { $sum: 1 } } }]);
+  const policyCount = new Map(counts.map((c) => [c._id.toString(), c.n]));
+  const rows: unknown[][] = [['Family', 'Primary contact', 'Primary mobile', 'Secondary mobile', 'Email', 'Policies', 'Member', 'Relationship', 'Gender', 'Date of birth', 'Member mobile', 'Member email']];
+  for (const g of groups) {
+    const head = [g.name, g.primaryContactName ?? '', g.primaryContactMobile ?? '', g.secondaryMobile ?? '', g.email ?? '', policyCount.get(g._id.toString()) ?? 0];
+    if (!g.members.length) rows.push([...head, '', '', '', '', '', '']);
+    for (const m of g.members) rows.push([...head, m.name, m.relationship, m.gender ?? '', day(m.dateOfBirth), m.mobile ?? '', m.email ?? '']);
+  }
+  return { rows, truncated: groups.length === 5000 };
+};
+
+/** Links policies to the group, moving them from another group if needed (each move is in the policy history). */
+const linkPolicies = async (groupId: Types.ObjectId, policyIds: string[], actorId: Types.ObjectId) => {
+  const { Policy } = tenantModels();
+  const policies = await Policy.find({ _id: { $in: policyIds.map((p) => new Types.ObjectId(p)) } });
+  if (policies.length !== new Set(policyIds).size) throw ApiError.notFound('Policy not found');
+  for (const policy of policies) {
+    const previous = policy.familyGroupId ?? null;
+    if (previous?.equals(groupId)) continue;
+    policy.familyGroupId = groupId;
+    policy.updatedBy = actorId;
+    policy.history.push({ at: new Date(), by: actorId, action: 'family_group', from: previous?.toString() ?? null, to: groupId.toString() });
+    await policy.save();
+  }
+  return policies.length;
+};
+
+export const create = async (input: FamilyGroupInput, actorId: Types.ObjectId) => {
+  const members: FamilyMember[] = [];
+  for (const m of input.members ?? []) {
+    await checkMember(members, m);
+    members.push({ _id: new Types.ObjectId(), ...memberValues(m) } as FamilyMember);
+  }
+  const primary = input.primaryMemberIndex !== undefined ? members[input.primaryMemberIndex] : members.find((m) => m.relationship === 'Self');
+  if (input.primaryMemberIndex !== undefined && !primary) throw ApiError.badRequest('Choose the primary member from the members list.');
+  if (input.policyIds?.length) {
+    const found = await tenantModels().Policy.countDocuments({ _id: { $in: input.policyIds.map((p) => new Types.ObjectId(p)) } });
+    if (found !== new Set(input.policyIds).size) throw ApiError.notFound('Policy not found');
+  }
+  const { members: _members, policyIds, primaryMemberIndex: _primary, ...fields } = input;
+  let group;
+  try {
+    group = await tenantModels().FamilyGroup.create({
+      ...fields,
+      primaryContactName: fields.primaryContactName || primary?.name || null,
+      primaryContactMobile: fields.primaryContactMobile || primary?.mobile || null,
+      primaryMemberId: primary?._id ?? null,
+      nameKey: keyOf(input.name),
+      members,
+      createdBy: actorId,
+      updatedBy: actorId,
+    });
+  } catch (error) {
+    throw duplicateName(error);
+  }
+  const linked = policyIds?.length ? await linkPolicies(group._id, policyIds, actorId) : 0;
+  await audit(actorId, 'created', group._id, { name: group.name, members: members.length, policiesLinked: linked });
+  return get(group._id.toString());
+};
+
+export const update = async (id: string, input: Partial<Omit<FamilyGroupInput, 'members'>>, actorId: Types.ObjectId) => {
+  const group = await load(id);
+  group.set({ ...input, ...(input.name ? { nameKey: keyOf(input.name) } : {}), updatedBy: actorId });
+  try {
+    await group.save();
+  } catch (error) {
+    throw duplicateName(error);
+  }
+  await audit(actorId, 'updated', group._id);
+  return get(id);
+};
+
+/** Unlinks the group's policies (they are kept), then deletes the group. */
+export const remove = async (id: string, actorId: Types.ObjectId) => {
+  const group = await load(id);
+  const { Policy, FamilyGroup } = tenantModels();
+  const now = new Date();
+  const unlinked = await Policy.updateMany(
+    { familyGroupId: group._id },
+    { $set: { familyGroupId: null, updatedBy: actorId }, $push: { history: { at: now, by: actorId, action: 'family_group', from: group._id.toString(), to: null } } }
+  );
+  await FamilyGroup.deleteOne({ _id: group._id });
+  await audit(actorId, 'deleted', group._id, { name: group.name, policiesUnlinked: unlinked.modifiedCount });
+  return { policiesUnlinked: unlinked.modifiedCount };
+};
+
+export const addMember = async (id: string, input: MemberInput, actorId: Types.ObjectId) => {
+  const group = await load(id);
+  if (group.members.length >= 50) throw ApiError.badRequest('A family group can have at most 50 members.');
+  await checkMember(group.members, input);
+  group.members.push(memberValues(input) as FamilyMember);
+  group.updatedBy = actorId;
+  await group.save();
+  await audit(actorId, 'member_added', group._id, { member: input.name });
+  return get(id);
+};
+
+export const updateMember = async (id: string, memberId: string, input: MemberInput, actorId: Types.ObjectId) => {
+  const group = await load(id);
+  const member = group.members.find((m) => m._id.toString() === memberId);
+  if (!member) throw ApiError.notFound('Member not found');
+  await checkMember(group.members, input, memberId);
+  Object.assign(member, memberValues(input));
+  group.updatedBy = actorId;
+  await group.save();
+  await audit(actorId, 'member_updated', group._id, { member: input.name });
+  return get(id);
+};
+
+export const removeMember = async (id: string, memberId: string, actorId: Types.ObjectId) => {
+  const group = await load(id);
+  const before = group.members.length;
+  group.members = group.members.filter((m) => m._id.toString() !== memberId) as IFamilyGroup['members'];
+  if (group.members.length === before) throw ApiError.notFound('Member not found');
+  if (group.primaryMemberId?.toString() === memberId) group.primaryMemberId = null;
+  group.updatedBy = actorId;
+  await group.save();
+  await audit(actorId, 'member_removed', group._id);
+  return get(id);
+};
+
+/** Makes a member the household's primary contact (their name and mobile become the contact details). */
+export const setPrimaryMember = async (id: string, memberId: string, actorId: Types.ObjectId) => {
+  const group = await load(id);
+  const member = group.members.find((m) => m._id.toString() === memberId);
+  if (!member) throw ApiError.notFound('Member not found');
+  group.primaryMemberId = member._id;
+  group.primaryContactName = member.name;
+  if (member.mobile) group.primaryContactMobile = member.mobile;
+  group.updatedBy = actorId;
+  await group.save();
+  await audit(actorId, 'primary_member', group._id, { member: member.name });
+  return get(id);
+};
+
+/** Links a policy to this group (moving it from another group if needed). */
+export const assignPolicy = async (id: string, policyId: string, actorId: Types.ObjectId) => {
+  const group = await load(id);
+  assertObjectId(policyId);
+  const before = await tenantModels().Policy.findById(policyId).select('familyGroupId').lean();
+  if (!before) throw ApiError.notFound('Policy not found');
+  if (before.familyGroupId?.equals(group._id)) return get(id);
+  await linkPolicies(group._id, [policyId], actorId);
+  await audit(actorId, 'policy_assigned', group._id, { policyId, from: before.familyGroupId?.toString() ?? null });
+  return get(id);
+};
+
+export const removePolicy = async (id: string, policyId: string, actorId: Types.ObjectId) => {
+  const group = await load(id);
+  assertObjectId(policyId);
+  const policy = await tenantModels().Policy.findOne({ _id: new Types.ObjectId(policyId), familyGroupId: group._id });
+  if (!policy) throw ApiError.notFound('This policy is not in the group.');
+  policy.familyGroupId = null;
+  policy.updatedBy = actorId;
+  policy.history.push({ at: new Date(), by: actorId, action: 'family_group', from: group._id.toString(), to: null });
+  await policy.save();
+  await audit(actorId, 'policy_removed', group._id, { policyId });
+  return get(id);
+};

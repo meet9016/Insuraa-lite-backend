@@ -64,9 +64,10 @@ const formFields = {
       .max(20)
   ),
   addons: optional(z.array(z.object({ name: z.string().trim().min(1).max(120), premiumPaise: optional(paise) }).strict()).max(30)),
-  nominee: optional(z.object({ name: optional(z.string().trim().max(120)), relationship: optional(z.string().trim().max(60)) }).strict()),
+  nominee: optional(z.object({ name: optional(z.string().trim().max(120)), relationship: optional(z.string().trim().max(60)), dateOfBirth: optional(date) }).strict()),
   intermediary: optional(z.object({ name: optional(z.string().trim().max(120)), code: optional(z.string().trim().max(60)), phone: optional(z.string().trim().max(30)) }).strict()),
   tpaName: optional(z.string().trim().max(120)),
+  imdName: optional(z.string().trim().max(120)),
   referenceBy: optional(z.string().trim().max(120)),
   commissionPercent: optional(z.number().min(0).max(100)),
   customerPaymentMode: optional(z.enum(CUSTOMER_PAYMENT_MODES)),
@@ -111,17 +112,46 @@ export const updatePolicySchema = z
   })
   .strict();
 
-export const policyStatusSchema = z.object({ status: z.enum(POLICY_STATUSES) }).strict();
+/** Activate a draft (the only status change a user makes; see POLICY_TRANSITIONS). */
+export const policyStatusSchema = z.object({ status: z.literal('Active') }).strict();
 
-export const listPoliciesQuerySchema = z.object({
-  page: z.coerce.number().int().min(1).default(1),
-  limit: z.coerce.number().int().min(1).max(100).default(20),
+/**
+ * Policy list / export filters. Date ranges are inclusive days (YYYY-MM-DD, India time).
+ * fy: an Indian financial year "2025-26" (1 April 2025 to 31 March 2026), by issue date (start
+ * date when no issue date was recorded). agentId: "none" lists policies without an agent.
+ * subProduct: Health cover type, Motor cover type or the Other category (policy.details).
+ */
+const filterFields = {
   search: z.string().max(100).optional(),
   status: z.enum(POLICY_STATUSES).optional(),
   type: z.enum(POLICY_TYPES).optional(),
   customerId: objectId.optional(),
+  insuranceCompanyId: objectId.optional(),
+  subProduct: z.string().trim().max(60).optional(),
+  agentId: z.union([objectId, z.literal('none')]).optional(),
+  imd: z.string().trim().max(120).optional(),
+  familyGroupId: objectId.optional(),
+  issueFrom: date.optional(),
+  issueTo: date.optional(),
+  startFrom: date.optional(),
+  startTo: date.optional(),
+  endFrom: date.optional(),
+  endTo: date.optional(),
+  fy: z.string().regex(/^\d{4}-\d{2}$/, 'Use e.g. 2025-26').optional(),
+};
+
+export const listPoliciesQuerySchema = z.object({
+  page: z.coerce.number().int().min(1).default(1),
+  limit: z.coerce.number().int().min(1).max(100).default(20),
+  ...filterFields,
 });
+
+export const exportPoliciesQuerySchema = z.object(filterFields);
+
+/** Assign (agentId) or remove (null) the policy's agent. */
+export const assignAgentSchema = z.object({ agentId: objectId.nullable() }).strict();
 
 export type CreatePolicyInput = z.infer<typeof createPolicySchema>;
 export type UpdatePolicyInput = z.infer<typeof updatePolicySchema>;
 export type ListPoliciesQuery = z.infer<typeof listPoliciesQuerySchema>;
+export type PolicyFilters = z.infer<typeof exportPoliciesQuerySchema>;

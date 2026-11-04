@@ -6,7 +6,7 @@ import { z } from 'zod';
 import { TENANT_ROLES } from '../../platform/memberships/roles.js';
 import { PERMISSIONS } from '../../platform/memberships/permissions.js';
 
-const assignableRoles = TENANT_ROLES.filter((r) => r !== 'owner') as ['admin', 'manager', 'staff', 'viewer'];
+const assignableRoles = TENANT_ROLES.filter((r) => r !== 'owner') as ['admin', 'manager', 'staff', 'agent', 'viewer'];
 
 export const inviteMemberSchema = z
   .object({

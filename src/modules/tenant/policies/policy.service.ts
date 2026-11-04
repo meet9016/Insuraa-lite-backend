@@ -5,12 +5,16 @@
  *   id from another organization is simply not found).
  * - Dates must make sense (end after start). A policy only becomes Active through the server's
  *   checks: required fields present and the end date not in the past.
- * - Status changes follow POLICY_TRANSITIONS; an Active policy past its end date is reported
- *   as Expired (effectiveStatus), whatever the stored value.
+ * - The only status change a user makes is activating a draft (POLICY_TRANSITIONS); an Active
+ *   policy past its end date is reported
+ *   as Expired (effectiveStatus), whatever the stored value. Lapsed / Cancelled stay on older records.
  * - Every change is appended to the policy's history (who, when, what).
  * - Delete is only for Draft policies without claims.
  * - Quota: each created policy takes one slot of the company's policy allowance (EntitlementService);
  *   creation is refused at 0 (POLICY_QUOTA_EXCEEDED) and deleting a policy gives nothing back.
+ * - Agents see and touch only the policies assigned to them or their sub-agents (policyAccess.ts): every read, update,
+ *   status change, export and the dashboard summary add that scope. The agent is set only through
+ *   assignAgent() (an active agent of THIS company; recorded in the history and the audit log).
  */
 import crypto from 'node:crypto';
 import { Types } from 'mongoose';
@@ -25,11 +29,20 @@ import { CreatePolicyInput, ListPoliciesQuery, UpdatePolicyInput } from './polic
 import * as ExtractionService from '../../platform/extractions/extraction.service.js';
 import { getDocumentStore } from './policyDocuments.js';
 import { ensureCompany, ensurePlan } from '../insurers/insurer.lookup.js';
+import { PolicyFilters } from './policy.validation.js';
+import { assertObjectId, policyScope } from './policyAccess.js';
+import { agentRefs, findAgentEntry } from '../agents/agent.directory.js';
+import * as AuditService from '../../platform/audit/audit.service.js';
 
+/**
+ * Status changes a user can make: only activating a draft. Expired is worked out from the end date
+ * (effectiveStatus). Marking a policy Lapsed or Cancelled is not part of the workflow any more;
+ * policies already Lapsed or Cancelled keep that status (nothing is changed automatically).
+ */
 export const POLICY_TRANSITIONS: Record<PolicyStatus, readonly PolicyStatus[]> = {
-  Draft: ['Active', 'Cancelled'],
-  Active: ['Lapsed', 'Cancelled', 'Expired'],
-  Lapsed: ['Active', 'Cancelled'],
+  Draft: ['Active'],
+  Active: [],
+  Lapsed: [],
   Cancelled: [],
   Expired: [],
 };
@@ -45,8 +58,13 @@ export const effectiveStatus = (p: Pick<IPolicy, 'status' | 'endDate'>): PolicyS
 
 const present = <T extends Pick<IPolicy, 'status' | 'endDate'>>(p: T) => ({ ...p, effectiveStatus: effectiveStatus(p) });
 
-const assertId = (id: string, what = 'policy') => {
-  if (!Types.ObjectId.isValid(id)) throw ApiError.badRequest(`Invalid ${what} id.`);
+const assertId = assertObjectId;
+/** The policy as a document, within the member's scope (agents: only their own), or 404. */
+const loadScoped = async (id: string) => {
+  assertId(id);
+  const policy = await tenantModels().Policy.findOne({ _id: new Types.ObjectId(id), ...policyScope() });
+  if (!policy) throw ApiError.notFound('Policy not found');
+  return policy;
 };
 
 const OPTIONAL_DATES = ['loginDate', 'premiumEndDate', 'issueDate'] as const;
@@ -198,7 +216,7 @@ export const create = async (input: CreatePolicyInput, userId: Types.ObjectId) =
 export const document = async (id: string, documentId: string) => {
   assertId(id);
   const { Policy } = tenantModels();
-  const policy = await Policy.findById(id).select('documents').lean();
+  const policy = await Policy.findOne({ _id: new Types.ObjectId(id), ...policyScope() }).select('documents').lean();
   const doc = policy?.documents?.find((d) => d.documentId === documentId);
   const tenantId = getContext()?.tenantId;
   if (!policy || !doc || !tenantId) throw ApiError.notFound('Document not found');
@@ -207,29 +225,113 @@ export const document = async (id: string, documentId: string) => {
   return { doc, stream };
 };
 
-export const list = async (q: ListPoliciesQuery) => {
-  const { Policy, Customer } = tenantModels();
-  const filter: Record<string, unknown> = {};
-  if (q.status === 'Expired') filter.$or = [{ status: 'Expired' }, { status: 'Active', endDate: { $lt: startOfToday() } }];
-  else if (q.status === 'Active') Object.assign(filter, { status: 'Active', endDate: { $gte: startOfToday() } });
-  else if (q.status) filter.status = q.status;
-  if (q.type) filter.type = q.type;
-  if (q.customerId) filter.customerId = new Types.ObjectId(q.customerId);
+const DAY_MS = 86_400_000;
+/** [from, to] inclusive days -> a Date range (policy dates are stored as UTC midnight of the day). */
+const dayRange = (from?: string, to?: string) => {
+  const range: Record<string, Date> = {};
+  if (from) range.$gte = new Date(from);
+  if (to) range.$lt = new Date(new Date(to).getTime() + DAY_MS);
+  return Object.keys(range).length ? range : null;
+};
+
+/** "2025-26" -> 1 April 2025 (inclusive) to 1 April 2026 (exclusive). */
+export const financialYear = (fy: string) => {
+  const [a, b] = fy.split('-').map(Number);
+  if ((a + 1) % 100 !== b) throw ApiError.badRequest('Financial year must look like 2025-26.', 'INVALID_FY');
+  return { $gte: new Date(Date.UTC(a, 3, 1)), $lt: new Date(Date.UTC(a + 1, 3, 1)) };
+};
+
+/** The Mongo filter for the list / export filters, always within the member's policy scope. */
+export const buildFilter = async (q: PolicyFilters): Promise<Record<string, unknown>> => {
+  const { Customer } = tenantModels();
+  const and: Record<string, unknown>[] = [policyScope()];
+  if (q.status === 'Expired') and.push({ $or: [{ status: 'Expired' }, { status: 'Active', endDate: { $lt: startOfToday() } }] });
+  else if (q.status === 'Active') and.push({ status: 'Active', endDate: { $gte: startOfToday() } });
+  else if (q.status) and.push({ status: q.status });
+  if (q.type) and.push({ type: q.type });
+  if (q.customerId) and.push({ customerId: new Types.ObjectId(q.customerId) });
+  if (q.insuranceCompanyId) and.push({ insuranceCompanyId: new Types.ObjectId(q.insuranceCompanyId) });
+  if (q.familyGroupId) and.push({ familyGroupId: new Types.ObjectId(q.familyGroupId) });
+  if (q.agentId) and.push({ agentId: q.agentId === 'none' ? null : new Types.ObjectId(q.agentId) });
+  if (q.subProduct) and.push({ $or: ['health_cover_type', 'motor_cover_type', 'policy_category'].map((k) => ({ [`details.${k}`]: q.subProduct })) });
+  if (q.imd) {
+    const rx = new RegExp(escapeRegex(q.imd.trim()), 'i');
+    and.push({ $or: [{ imdName: rx }, { 'intermediary.name': rx }, { 'intermediary.code': rx }] });
+  }
+  for (const [field, from, to] of [['issueDate', q.issueFrom, q.issueTo], ['startDate', q.startFrom, q.startTo], ['endDate', q.endFrom, q.endTo]] as const) {
+    const range = dayRange(from, to);
+    if (range) and.push({ [field]: range });
+  }
+  if (q.fy) {
+    const fy = financialYear(q.fy);
+    and.push({ $or: [{ issueDate: fy }, { issueDate: null, startDate: fy }] });
+  }
   if (q.search) {
     const rx = new RegExp(escapeRegex(q.search.trim()), 'i');
     // Also the customer's name (My Policies searches by insured name too).
     const named = await Customer.find({ name: rx }).select('_id').limit(200).lean();
-    filter.$and = [{ $or: [{ policyNumber: rx }, { insurer: rx }, { planName: rx }, ...(named.length ? [{ customerId: { $in: named.map((c) => c._id) } }] : [])] }];
+    and.push({ $or: [{ policyNumber: rx }, { insurer: rx }, { planName: rx }, { 'insuredPersons.name': rx }, ...(named.length ? [{ customerId: { $in: named.map((c) => c._id) } }] : [])] });
   }
+  const used = and.filter((c) => Object.keys(c).length);
+  return used.length ? { $and: used } : {};
+};
+
+type Row = Pick<IPolicy, 'customerId' | 'status' | 'endDate'> & { agentId?: Types.ObjectId | null; familyGroupId?: Types.ObjectId | null };
+
+/** Customer, agent and family group of each row (names only). */
+const decorate = async <T extends Row>(rows: T[]) => {
+  const { Customer, FamilyGroup } = tenantModels();
+  const groupIds = rows.map((r) => r.familyGroupId).filter((g): g is Types.ObjectId => !!g);
+  const [customers, agents, groups] = await Promise.all([
+    Customer.find({ _id: { $in: rows.map((r) => r.customerId) } }).select('name email phone').lean(),
+    agentRefs(rows.map((r) => r.agentId)),
+    groupIds.length ? FamilyGroup.find({ _id: { $in: groupIds } }).select('name').lean() : Promise.resolve([]),
+  ]);
+  const byId = new Map(customers.map((c) => [c._id.toString(), { _id: c._id, name: c.name, email: c.email, phone: c.phone }]));
+  const groupById = new Map(groups.map((g) => [g._id.toString(), { _id: g._id, name: g.name }]));
+  return rows.map((r) => ({
+    ...present(r),
+    customer: byId.get(r.customerId.toString()) ?? null,
+    agent: r.agentId ? (agents.get(r.agentId.toString()) ?? null) : null,
+    familyGroup: r.familyGroupId ? (groupById.get(r.familyGroupId.toString()) ?? null) : null,
+  }));
+};
+
+export const list = async (q: ListPoliciesQuery) => {
+  const { Policy } = tenantModels();
+  const filter = await buildFilter(q);
   const skip = (q.page - 1) * q.limit;
   const [rows, total] = await Promise.all([
     Policy.find(filter).select('-history').sort({ createdAt: -1 }).skip(skip).limit(q.limit).lean(),
     Policy.countDocuments(filter),
   ]);
-  const customers = await Customer.find({ _id: { $in: rows.map((r) => r.customerId) } }).select('name email phone').lean();
-  const byId = new Map(customers.map((c) => [c._id.toString(), { _id: c._id, name: c.name, email: c.email, phone: c.phone }]));
-  const policies = rows.map((r) => ({ ...present(r), customer: byId.get(r.customerId.toString()) ?? null }));
+  const policies = await decorate(rows);
   return { policies, total, page: q.page, limit: q.limit, totalPages: Math.ceil(total / q.limit) };
+};
+
+export const EXPORT_LIMIT = 10_000;
+const rupees = (paise?: number | null) => (paise === null || paise === undefined ? '' : (paise / 100).toFixed(2));
+const day = (d?: Date | null) => (d ? new Date(d).toISOString().slice(0, 10) : '');
+
+/** The filtered policies as spreadsheet rows (header first); at most EXPORT_LIMIT rows. */
+export const exportRows = async (q: PolicyFilters): Promise<{ rows: (string | number)[][]; truncated: boolean }> => {
+  const { Policy } = tenantModels();
+  const filter = await buildFilter(q);
+  const found = await Policy.find(filter).select('-history -documents').sort({ createdAt: -1 }).limit(EXPORT_LIMIT + 1).lean();
+  const truncated = found.length > EXPORT_LIMIT;
+  const policies = await decorate(found.slice(0, EXPORT_LIMIT));
+  const header = ['Policy number', 'Insured name', 'Mobile', 'Email', 'Insurance company', 'Product', 'Sub-product', 'Plan', 'Plan type', 'Status', 'Agent', 'Agent code', 'Broker', 'IMD name', 'TPA', 'Reference by', 'Family group', 'Sum insured', 'Net premium', 'Gross premium', 'OD premium', 'Add-on premium', 'Registration number', 'Issue date', 'Start date', 'End date', 'Created'];
+  const rows = policies.map((p) => {
+    const d = (p.details ?? {}) as Record<string, string | number>;
+    return [
+      p.policyNumber, p.customer?.name ?? '', p.customer?.phone ?? '', p.customer?.email ?? '', p.insurer, p.type,
+      String(d.health_cover_type ?? d.motor_cover_type ?? d.policy_category ?? ''), p.planName ?? '', p.planType ?? '', p.effectiveStatus,
+      p.agent?.name ?? '', p.agent?.agentCode ?? '', p.intermediary?.name ?? '', p.imdName ?? '', p.tpaName ?? '', p.referenceBy ?? '', p.familyGroup?.name ?? '',
+      rupees(p.sumInsuredPaise), rupees(p.netPremiumPaise), rupees(p.premiumPaise), rupees(p.odPremiumPaise), rupees(p.addonPremiumPaise),
+      String(d.registration_number ?? ''), day(p.issueDate), day(p.startDate), day(p.endDate), day(p.createdAt),
+    ];
+  });
+  return { rows: [header, ...rows], truncated };
 };
 
 /**
@@ -249,11 +351,13 @@ export const summary = async () => {
   const since = new Date(`${months[0]}-01T00:00:00+05:30`);
   const effective = { $cond: [{ $and: [{ $eq: ['$status', 'Active'] }, { $lt: ['$endDate', today] }] }, 'Expired', '$status'] };
 
+  const scope = policyScope();
   const [facets] = await Policy.aggregate<{
     status: { _id: PolicyStatus; count: number; premium: number }[];
     type: { _id: string; count: number; premium: number }[];
     monthly: { _id: string; count: number; premium: number }[];
   }>([
+    { $match: scope },
     {
       $facet: {
         status: [{ $group: { _id: effective, count: { $sum: 1 }, premium: { $sum: '$premiumPaise' } } }],
@@ -266,10 +370,10 @@ export const summary = async () => {
     },
   ]);
   const [renewalRows, recentRows] = await Promise.all([
-    Policy.find({ status: 'Active', endDate: { $gte: today, $lte: in30 } }).select('-history').sort({ endDate: 1 }).limit(6).lean(),
-    Policy.find().select('-history').sort({ createdAt: -1 }).limit(6).lean(),
+    Policy.find({ ...scope, status: 'Active', endDate: { $gte: today, $lte: in30 } }).select('-history').sort({ endDate: 1 }).limit(6).lean(),
+    Policy.find(scope).select('-history').sort({ createdAt: -1 }).limit(6).lean(),
   ]);
-  const renewalsDue = await Policy.countDocuments({ status: 'Active', endDate: { $gte: today, $lte: in30 } });
+  const renewalsDue = await Policy.countDocuments({ ...scope, status: 'Active', endDate: { $gte: today, $lte: in30 } });
   const ids = [...renewalRows, ...recentRows].map((r) => r.customerId);
   const customers = await Customer.find({ _id: { $in: ids } }).select('name phone').lean();
   const byId = new Map(customers.map((c) => [c._id.toString(), { _id: c._id, name: c.name, phone: c.phone }]));
@@ -292,19 +396,26 @@ export const summary = async () => {
 
 export const getById = async (id: string) => {
   assertId(id);
-  const { Policy, Customer, Claim } = tenantModels();
-  const policy = await Policy.findById(id).lean();
+  const { Policy, Claim } = tenantModels();
+  const policy = await Policy.findOne({ _id: new Types.ObjectId(id), ...policyScope() }).lean();
   if (!policy) throw ApiError.notFound('Policy not found');
-  const [customer, claimCount] = await Promise.all([Customer.findById(policy.customerId).select('name email phone').lean(), Claim.countDocuments({ policyId: policy._id })]);
-  const [withUsers] = await attachUsers([{ ...policy }], ['createdBy', 'updatedBy']);
-  return { ...present(withUsers as IPolicy), customer, claimCount };
+  const [[decorated], claimCount, agents] = await Promise.all([
+    decorate([policy]),
+    Claim.countDocuments({ policyId: policy._id }),
+    agentRefs((policy.history ?? []).filter((h) => h.action === 'agent_assigned').flatMap((h) => [h.from, h.to].map((v) => (v && Types.ObjectId.isValid(v) ? new Types.ObjectId(v) : null)))),
+  ]);
+  const [withUsers] = await attachUsers([{ ...decorated }], ['createdBy', 'updatedBy']);
+  const name = (v?: string | null) => (v ? agents.get(v)?.name ?? 'Former member' : null);
+  // Who had the policy before and after each assignment, with names (assignment history).
+  const agentHistory = await attachUsers(
+    (policy.history ?? []).filter((h) => h.action === 'agent_assigned').map((h) => ({ at: h.at, by: h.by, from: h.from ?? null, fromName: name(h.from), to: h.to ?? null, toName: name(h.to) })).reverse(),
+    ['by']
+  );
+  return { ...(withUsers as typeof decorated), claimCount, agentHistory };
 };
 
 export const update = async (id: string, input: UpdatePolicyInput, userId: Types.ObjectId) => {
-  assertId(id);
-  const { Policy } = tenantModels();
-  const policy = await Policy.findById(id);
-  if (!policy) throw ApiError.notFound('Policy not found');
+  const policy = await loadScoped(id);
   // Expired policies can still be corrected (e.g. after an upload); cancelled ones are closed.
   if (policy.status === 'Cancelled') throw ApiError.badRequest('Cancelled policies cannot be edited.', 'POLICY_CLOSED');
   const { startDate, endDate, insuranceCompanyId, companyPlanId, newInsuranceCompany, newCompanyPlan, ...rest } = input;
@@ -321,14 +432,10 @@ export const update = async (id: string, input: UpdatePolicyInput, userId: Types
 };
 
 export const changeStatus = async (id: string, to: PolicyStatus, userId: Types.ObjectId) => {
-  assertId(id);
-  const { Policy } = tenantModels();
-  const policy = await Policy.findById(id);
-  if (!policy) throw ApiError.notFound('Policy not found');
+  const policy = await loadScoped(id);
   const from = effectiveStatus(policy);
   if (!POLICY_TRANSITIONS[from].includes(to)) throw ApiError.badRequest(`A ${from} policy cannot become ${to}.`, 'INVALID_TRANSITION');
   if (to === 'Active') assertCanActivate(policy);
-  if (to === 'Expired' && policy.endDate.getTime() >= startOfToday().getTime()) throw ApiError.badRequest('This policy has not ended yet.', 'INVALID_TRANSITION');
   policy.status = to;
   policy.updatedBy = userId;
   policy.history.push({ at: new Date(), by: userId, action: 'status', from, to });
@@ -338,12 +445,52 @@ export const changeStatus = async (id: string, to: PolicyStatus, userId: Types.O
 
 export const remove = async (id: string) => {
   assertId(id);
-  const { Policy, Claim } = tenantModels();
-  const policy = await Policy.findById(id).lean();
+  const { Policy, Claim, FollowUp, Commission } = tenantModels();
+  const policy = await Policy.findOne({ _id: new Types.ObjectId(id), ...policyScope() }).lean();
   if (!policy) throw ApiError.notFound('Policy not found');
-  if (policy.status !== 'Draft') throw ApiError.badRequest('Only draft policies can be deleted; cancel it instead.', 'POLICY_NOT_DRAFT');
+  if (policy.status !== 'Draft') throw ApiError.badRequest('Only draft policies can be deleted.', 'POLICY_NOT_DRAFT');
   if (await Claim.exists({ policyId: policy._id })) throw ApiError.conflict('This policy has claims.', 'POLICY_HAS_CLAIMS');
+  // Commission records are financial history: a policy with any is cancelled instead of deleted.
+  if (await Commission.exists({ policyId: policy._id })) throw ApiError.conflict('This policy has commission records, so it is kept (it cannot be deleted).', 'POLICY_HAS_COMMISSIONS');
   await Policy.deleteOne({ _id: policy._id });
+  await FollowUp.deleteMany({ policyId: policy._id });
   const tenantId = getContext()?.tenantId;
   if (tenantId) for (const d of policy.documents ?? []) await getDocumentStore().remove(tenantId.toString(), d.documentId).catch(() => undefined);
+};
+
+/**
+ * Assigns the policy to one of THIS company's agents (agentId), or removes the agent (null).
+ * - The agent must be an ACTIVE agent of this company (a login agent or an Agent Master record,
+ *   agent.directory.ts): an inactive agent is refused (AGENT_INACTIVE); anyone else, including an
+ *   agent of another company, is "not found".
+ * - Agents can't assign policies (to themselves or anyone), whatever their permissions.
+ * - Each change is added to the policy's history (from / to agent ids, who, when) and the audit log.
+ */
+export const assignAgent = async (id: string, agentId: string | null, actorId: Types.ObjectId) => {
+  if (getContext()?.agentId) throw ApiError.forbidden('Agents cannot assign policies.', 'AGENT_CANNOT_ASSIGN');
+  const policy = await loadScoped(id);
+  if (policy.status === 'Cancelled') throw ApiError.badRequest('Cancelled policies cannot be reassigned.', 'POLICY_CLOSED');
+  const tenantId = getContext()!.tenantId!;
+  let next: Types.ObjectId | null = null;
+  if (agentId) {
+    assertId(agentId, 'agent');
+    const agent = await findAgentEntry(new Types.ObjectId(agentId));
+    if (!agent) throw ApiError.badRequest('Agent not found in this organization.', 'AGENT_NOT_FOUND');
+    if (agent.status !== 'active') throw ApiError.badRequest('This agent is inactive. Activate them before assigning policies.', 'AGENT_INACTIVE');
+    next = agent.id;
+  }
+  const previous = policy.agentId ?? null;
+  if ((previous && next && previous.equals(next)) || (!previous && !next)) return getById(id);
+  policy.agentId = next;
+  policy.updatedBy = actorId;
+  policy.history.push({ at: new Date(), by: actorId, action: 'agent_assigned', from: previous?.toString() ?? null, to: next?.toString() ?? null });
+  await policy.save();
+  await AuditService.record({
+    actor: { kind: 'user', id: actorId.toString() },
+    action: next ? 'tenant.policy.agent_assigned' : 'tenant.policy.agent_removed',
+    resourceType: 'Policy',
+    resourceId: policy._id.toString(),
+    metadata: { tenantId: tenantId.toString(), from: previous?.toString() ?? null, to: next?.toString() ?? null },
+  });
+  return getById(id);
 };

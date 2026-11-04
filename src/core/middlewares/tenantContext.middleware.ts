@@ -18,18 +18,19 @@
  *    the shared platform collections. A tenant document written before the
  *    registry existed (no `infra` at all) is explicitly marked LEGACY_SHARED (audited), so existing
  *    clients keep working; a missing value is never treated as READY.
- * 6. Runs the request with { tenantId, userId, models, permissions } in context.
+ * 6. Runs the request with { tenantId, userId, models, permissions } in context, plus agentId for
+ *    an agent (their policy scope, policies/policyAccess.ts).
  * requireRole(min) and requirePermission(p) check the CURRENT membership only.
  */
 import { Request, Response, NextFunction, RequestHandler } from 'express';
 import { Types } from 'mongoose';
 import { env } from '../../config/env.js';
 import { ApiError } from '../http/apiError.js';
-import { runWithContext } from '../context/requestContext.js';
+import { RequestContext, runWithContext } from '../context/requestContext.js';
 import { Tenant, ITenant } from '../../modules/platform/tenants/tenant.model.js';
 import { ACCESS_STATES, assertAccess } from '../../modules/platform/tenants/tenantLifecycle.js';
 import { currentState } from '../../modules/platform/tenants/tenantLifecycle.service.js';
-import { Membership } from '../../modules/platform/memberships/membership.model.js';
+import { Membership, agentIdOf } from '../../modules/platform/memberships/membership.model.js';
 import { hasRoleAtLeast, TenantRoleType } from '../../modules/platform/memberships/roles.js';
 import { effectivePermissions, Permission } from '../../modules/platform/memberships/permissions.js';
 import * as AuditService from '../../modules/platform/audit/audit.service.js';
@@ -107,7 +108,24 @@ const loadTenant = (options: TenantContextOptions): RequestHandler => {
       req.membership = membership;
       req.permissions = permissions;
 
-      runWithContext({ tenantId: tenant._id, userId: new Types.ObjectId(sub), models, permissions }, () => next());
+      const userId = new Types.ObjectId(sub);
+      if (membership.role !== 'agent') {
+        runWithContext({ tenantId: tenant._id, userId, models, permissions }, () => next());
+        return;
+      }
+      // Agents: their agent id, plus the sub-agents reporting to them (policies.team).
+      const agentId = agentIdOf(membership);
+      const ctx: RequestContext = { tenantId: tenant._id, userId, models, permissions, agentId, agentIds: [agentId] };
+      runWithContext(ctx, () => {
+        if (!models || !permissions.includes('policies.team')) return next();
+        models.StaffProfile.find({ parentAgentId: agentId })
+          .select('userId')
+          .lean()
+          .then((rows) => {
+            ctx.agentIds = [agentId, ...rows.map((r) => r.userId)];
+            next();
+          }, next);
+      });
     } catch (error) {
       next(error);
     }

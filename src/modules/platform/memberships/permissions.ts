@@ -9,6 +9,12 @@
  *   denials. Unknown identifiers are ignored, and the catalogue holds no platform (Super Admin)
  *   permissions, so an override can never grant platform access.
  * Permissions belong to one membership, so a user's rights in one organization never apply in another.
+ *
+ * Agents: their permissions can never go beyond AGENT_GRANTABLE (grants outside it are ignored),
+ * because everything else (customers, claims, team, ...) would show other agents' business. What
+ * they can read is also limited to their own policies on the server (policies/policyAccess.ts).
+ * policies.team (agents only, on by default): an agent also sees the policies of the sub-agents
+ * who report to them (and their follow-ups); commission records stay each agent's own.
  */
 import { TenantRoleType } from './roles.js';
 
@@ -21,6 +27,17 @@ export const PERMISSIONS = [
   'policies.create',
   'policies.update',
   'policies.delete',
+  'policies.assign',
+  'policies.team',
+  'agents.read',
+  'agents.manage',
+  'followups.read',
+  'followups.manage',
+  'familyGroups.read',
+  'familyGroups.manage',
+  'commissions.read',
+  'commissions.manage',
+  'commissions.approve',
   'claims.read',
   'claims.create',
   'claims.update',
@@ -36,13 +53,18 @@ export const PERMISSIONS = [
 ] as const;
 export type Permission = (typeof PERMISSIONS)[number];
 
-const VIEWER: Permission[] = ['customers.read', 'policies.read', 'claims.read', 'staff.read', 'team.read'];
-const STAFF: Permission[] = [...VIEWER, 'customers.create', 'customers.update', 'policies.create', 'policies.update', 'claims.create', 'claims.update'];
-const MANAGER: Permission[] = [...STAFF, 'customers.delete', 'policies.delete', 'claims.decide', 'staff.update'];
-const ADMIN: Permission[] = [...MANAGER, 'team.invite', 'team.manage', 'billing.read', 'settings.manage'];
+const VIEWER: Permission[] = ['customers.read', 'policies.read', 'claims.read', 'staff.read', 'team.read', 'followups.read', 'familyGroups.read'];
+const STAFF: Permission[] = [...VIEWER, 'customers.create', 'customers.update', 'policies.create', 'policies.update', 'claims.create', 'claims.update', 'followups.manage', 'familyGroups.manage'];
+const MANAGER: Permission[] = [...STAFF, 'customers.delete', 'policies.delete', 'claims.decide', 'staff.update', 'policies.assign', 'agents.read', 'commissions.read', 'commissions.manage'];
+const ADMIN: Permission[] = [...MANAGER, 'team.invite', 'team.manage', 'billing.read', 'settings.manage', 'agents.manage', 'commissions.approve'];
+/** Agents: their own (and their sub-agents') policies and follow-ups, their own commission records. */
+const AGENT: Permission[] = ['policies.read', 'policies.team', 'followups.read', 'followups.manage', 'commissions.read'];
+/** The most an agent can ever hold (an admin may also let them correct their own policies). */
+export const AGENT_GRANTABLE: readonly Permission[] = [...AGENT, 'policies.update'];
 
 export const ROLE_PERMISSIONS: Record<TenantRoleType, readonly Permission[]> = {
   viewer: VIEWER,
+  agent: AGENT,
   staff: STAFF,
   manager: MANAGER,
   admin: ADMIN,
@@ -60,5 +82,6 @@ export const effectivePermissions = (
   const result = new Set<Permission>(ROLE_PERMISSIONS[role] ?? []);
   for (const g of grants) if (isPermission(g)) result.add(g);
   for (const d of denials) if (isPermission(d)) result.delete(d);
+  if (role === 'agent') for (const p of result) if (!AGENT_GRANTABLE.includes(p)) result.delete(p);
   return [...result].sort();
 };

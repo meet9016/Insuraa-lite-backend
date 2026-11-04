@@ -25,6 +25,11 @@
  *                  Motor: vehicle; other types: category and extra details)
  *   documents      attached policy PDFs (files in the document store, policyDocuments.ts)
  *   source         the AI extraction job the policy was created from (one policy per job)
+ *   imdName        the insurer's IMD (intermediary) name as printed
+ *   agentId        the company's own agent the policy is assigned to (a member with the agent role);
+ *                  set only through PolicyService.assignAgent (checked, recorded in history). Agents
+ *                  see only policies with their own id here (policyAccess.ts).
+ *   familyGroupId  the family group the policy belongs to (familyGroups module)
  */
 import { Schema, Types } from 'mongoose';
 import { tenantScopePlugin } from '../../../core/db/tenantScope.plugin.js';
@@ -104,9 +109,12 @@ export interface IPolicy {
   issueDate?: Date | null;
   insuredPersons?: InsuredPerson[];
   addons?: PolicyAddon[];
-  nominee?: { name?: string | null; relationship?: string | null } | null;
+  nominee?: { name?: string | null; relationship?: string | null; dateOfBirth?: Date | null } | null;
   intermediary?: { name?: string | null; code?: string | null; phone?: string | null } | null;
   tpaName?: string | null;
+  imdName?: string | null;
+  agentId?: Types.ObjectId | null;
+  familyGroupId?: Types.ObjectId | null;
   referenceBy?: string | null;
   commissionPercent?: number | null;
   details?: Record<string, string | number> | null;
@@ -180,9 +188,12 @@ export const policySchema = new Schema<IPolicy>(
       type: [{ name: { type: String, required: true, trim: true, maxlength: 120 }, premiumPaise: { type: Number, min: 0, default: null }, _id: false }],
       default: undefined,
     },
-    nominee: { name: { type: String, trim: true, maxlength: 120, default: null }, relationship: { type: String, trim: true, maxlength: 60, default: null } },
+    nominee: { name: { type: String, trim: true, maxlength: 120, default: null }, relationship: { type: String, trim: true, maxlength: 60, default: null }, dateOfBirth: { type: Date, default: null } },
     intermediary: { name: { type: String, trim: true, maxlength: 120, default: null }, code: { type: String, trim: true, maxlength: 60, default: null }, phone: { type: String, trim: true, maxlength: 30, default: null } },
     tpaName: { type: String, trim: true, maxlength: 120, default: null },
+    imdName: { type: String, trim: true, maxlength: 120, default: null },
+    agentId: { type: Schema.Types.ObjectId, default: null },
+    familyGroupId: { type: Schema.Types.ObjectId, default: null },
     referenceBy: { type: String, trim: true, maxlength: 120, default: null },
     commissionPercent: { type: Number, min: 0, max: 100, default: null },
     details: { type: Schema.Types.Mixed, default: null },
@@ -213,5 +224,8 @@ policySchema.plugin(tenantScopePlugin);
 policySchema.index({ tenantId: 1, policyNumber: 1 }, { unique: true });
 policySchema.index({ tenantId: 1, customerId: 1, createdAt: -1 });
 policySchema.index({ tenantId: 1, status: 1, endDate: 1 });
+// An agent's own policies (their list, counts and the policy scope of follow-ups and commissions).
+policySchema.index({ tenantId: 1, agentId: 1, createdAt: -1 });
+policySchema.index({ tenantId: 1, familyGroupId: 1 }, { partialFilterExpression: { familyGroupId: { $type: 'objectId' } } });
 // One policy per AI extraction: a double click or a retried request can't create a second one.
 policySchema.index({ tenantId: 1, 'source.extractionJobId': 1 }, { unique: true, partialFilterExpression: { 'source.extractionJobId': { $type: 'objectId' } } });

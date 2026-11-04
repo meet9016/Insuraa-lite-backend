@@ -2,7 +2,7 @@
  * Tenant business models, registered separately on each database connection.
  *
  * modelsFor(connection) builds (once per connection) the Customer, StaffProfile, Policy, Claim,
- * InsuranceCompany and CompanyPlan models on THAT connection, so a model is never shared between tenant databases.
+ * InsuranceCompany, CompanyPlan, FollowUp, FamilyGroup and Commission models on THAT connection, so a model is never shared between tenant databases.
  * - READY tenants: the connection is the tenant's own database (tenantConnections.ts).
  * - LEGACY_SHARED tenants: the shared platform connection (until their data is migrated).
  * tenantContext puts the right set in the request context; services call tenantModels().
@@ -15,6 +15,9 @@ import { staffProfileSchema, IStaffProfile } from '../../modules/tenant/staff/st
 import { policySchema, IPolicy } from '../../modules/tenant/policies/policy.model.js';
 import { claimSchema, IClaim } from '../../modules/tenant/claims/claim.model.js';
 import { insuranceCompanySchema, companyPlanSchema, IInsuranceCompany, ICompanyPlan } from '../../modules/tenant/insurers/insurer.model.js';
+import { followUpSchema, IFollowUp } from '../../modules/tenant/followups/followUp.model.js';
+import { familyGroupSchema, IFamilyGroup } from '../../modules/tenant/familyGroups/familyGroup.model.js';
+import { commissionSchema, ICommission } from '../../modules/tenant/commissions/commission.model.js';
 
 export interface TenantModels {
   Customer: Model<ICustomer>;
@@ -23,6 +26,9 @@ export interface TenantModels {
   Claim: Model<IClaim>;
   InsuranceCompany: Model<IInsuranceCompany>;
   CompanyPlan: Model<ICompanyPlan>;
+  FollowUp: Model<IFollowUp>;
+  FamilyGroup: Model<IFamilyGroup>;
+  Commission: Model<ICommission>;
 }
 
 /** Model name -> schema. Collection names follow Mongoose defaults (customers, staffprofiles, ...). */
@@ -33,6 +39,9 @@ const SCHEMAS = {
   Claim: claimSchema,
   InsuranceCompany: insuranceCompanySchema,
   CompanyPlan: companyPlanSchema,
+  FollowUp: followUpSchema,
+  FamilyGroup: familyGroupSchema,
+  Commission: commissionSchema,
 } as const;
 
 export const TENANT_MODEL_NAMES = Object.keys(SCHEMAS) as (keyof TenantModels)[];
@@ -51,6 +60,9 @@ export const modelsFor = (connection: Connection): TenantModels => {
     Claim: build('Claim'),
     InsuranceCompany: build('InsuranceCompany'),
     CompanyPlan: build('CompanyPlan'),
+    FollowUp: build('FollowUp'),
+    FamilyGroup: build('FamilyGroup'),
+    Commission: build('Commission'),
   };
   cache.set(connection, models);
   return models;

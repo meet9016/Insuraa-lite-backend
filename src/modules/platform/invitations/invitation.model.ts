@@ -28,6 +28,8 @@ export interface IInvitation {
   declinedAt?: Date | null;
   revokedAt?: Date | null;
   acceptedUserId?: Types.ObjectId | null;
+  /** Login for an Agent Master record (agent id); the new membership gets it as agentRef. */
+  agentRef?: Types.ObjectId | null;
   emailStatus: 'SENT' | 'FAILED' | 'SKIPPED';
   sendCount: number;
   lastSentAt?: Date | null;
@@ -54,6 +56,7 @@ const invitationSchema = new Schema<IInvitation>(
     declinedAt: { type: Date, default: null },
     revokedAt: { type: Date, default: null },
     acceptedUserId: { type: Schema.Types.ObjectId, ref: 'User', default: null },
+    agentRef: { type: Schema.Types.ObjectId, default: null, immutable: true },
     emailStatus: { type: String, enum: ['SENT', 'FAILED', 'SKIPPED'], default: 'SKIPPED' },
     sendCount: { type: Number, default: 0, min: 0 },
     lastSentAt: { type: Date, default: null },

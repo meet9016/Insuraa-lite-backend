@@ -597,6 +597,14 @@ test('type not recognised: common fields only, with a warning', async () => {
 // Policy form workflow (FRD 8.2): prefill, matching, saving a real policy with its PDF attached
 // =================================================================================================
 
+/** Sets a policy's stored status to Cancelled, wherever the company's data lives (an older record). */
+const cancelInDatabase = async (policyId: string) => {
+  const client = mongoose.connection.getClient();
+  const { databases } = await client.db().admin().listDatabases();
+  let updated = 0;
+  for (const d of databases) updated += (await client.db(d.name).collection('policies').updateOne({ _id: new Types.ObjectId(policyId) }, { $set: { status: 'Cancelled' } })).modifiedCount;
+  assert.equal(updated, 1);
+};
 const app = async (who: Who, method: string, p: string, body?: unknown) => {
   const res = await fetch(`${base}/api/v1/app${p}`, { method, headers: { Authorization: `Bearer ${who.token}`, 'X-Tenant-Id': who.tid, ...(body ? { 'Content-Type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined });
   const type = res.headers.get('content-type') ?? '';
@@ -1149,7 +1157,10 @@ test('an ended policy is saved as Expired (not refused) and can still be correct
   assert.equal(fixed.json.data.insurer, 'Niva Bupa Health Insurance', 'a new company on edit is added to the list too');
   assert.equal(fixed.json.data.planName, 'ReAssure');
   const draft = (await app(who, 'POST', '/policies', policyBody(await readWith(who, { ...CARE_SAMPLE, policy_number: 'CAN-0001' }), customer._id ?? customer.id, { newInsuranceCompany: 'Care Health Insurance Limited' }))).json.data;
-  assert.equal((await app(who, 'POST', `/policies/${draft._id}/status`, { status: 'Cancelled' })).status, 200);
+  // Marking a policy Cancelled is no longer a user action (phase 2): the request is refused...
+  assert.equal((await app(who, 'POST', `/policies/${draft._id}/status`, { status: 'Cancelled' })).status, 400);
+  // ...but older records that are Cancelled stay closed for editing.
+  await cancelInDatabase(draft._id);
   assert.equal((await app(who, 'PATCH', `/policies/${draft._id}`, { tpaName: 'X' })).json.code, 'POLICY_CLOSED');
 });
 
@@ -1223,4 +1234,46 @@ test('dashboard summary: counts, premium, monthly trend, renewals due and latest
   assert.equal(s.recent[0].policyNumber, 'SUM-0001');
   const theirs = (await app(other, 'GET', '/policies/summary')).json.data;
   assert.equal(theirs.totals.policies, 0, 'another workspace sees none of it');
+});
+
+// ---------- phase 2: agent and family suggestions on the review form ----------
+
+test('review form: the printed agent code matches an Agent Master record (pre-selected); a name only is suggested', async () => {
+  const who = await company();
+  const agent = (await app(who, 'POST', '/agents', { firstName: 'Ramesh', lastName: 'Patel', agentCode: 'BRK-77', workPhone: '9811100077' })).json.data;
+  assert.ok(agent?.userId, 'sub-agent created');
+  const byCode = await readWith(who, { ...CARE_SAMPLE, policy_number: 'AGM-0001', intermediary_name: 'R Patel', intermediary_code: 'brk-77', intermediary_phone: null });
+  assert.equal(byCode.form.matches.agent.autoAgentId, agent.userId);
+  assert.equal(byCode.form.prefill.agentId, agent.userId);
+  assert.equal(byCode.form.matches.agent.candidates[0].confidence, 'High');
+  assert.equal(byCode.form.prefill.intermediaryCode, 'brk-77', 'the printed value is kept as printed');
+  const byName = await readWith(who, { ...CARE_SAMPLE, policy_number: 'AGM-0002', intermediary_name: 'Mr Ramesh Patel', intermediary_code: null, intermediary_phone: null });
+  assert.equal(byName.form.matches.agent.autoAgentId, null, 'a similar name is never pre-selected');
+  assert.equal(byName.form.prefill.agentId, '');
+  assert.equal(byName.form.matches.agent.candidates[0]?.name, 'Ramesh Patel');
+  const none = await readWith(who, { ...CARE_SAMPLE, policy_number: 'AGM-0003', intermediary_name: null, intermediary_code: null, intermediary_phone: null });
+  assert.deepEqual(none.form.matches.agent.candidates, [], 'missing agent details: nothing suggested, the form still loads');
+});
+
+test('review form: a masked mobile and an insured family member suggest the existing family; nothing is linked', async () => {
+  const who = await company();
+  const father = await newCustomer(who, { name: 'Rajesh Kapadia', phone: '9876549901' });
+  const group = (await app(who, 'POST', '/family-groups', { name: "Kapadia's Family", members: [{ name: 'Rajesh Kapadia', relationship: 'Self', customerId: father._id ?? father.id }] })).json.data;
+  const job = await readWith(who, {
+    ...CARE_SAMPLE,
+    policy_number: 'FAMS-0001',
+    customer_name: 'Harshit Kapadia',
+    customer_mobile: 'XXXXXX9901',
+    customer_email: null,
+    insured_persons: [{ name: 'Harshit Kapadia', relationship: 'Self' }, { name: 'Rajesh Kapadia', relationship: 'Father' }],
+  });
+  const [s] = job.form.matches.familyGroups;
+  assert.equal(s?.groupId, group._id, 'the household is suggested');
+  assert.equal(s.confidence, 'Medium', 'masked digits + an insured member: supporting signals only');
+  assert.ok(s.reasons.some((r: { text: string }) => r.text === 'Same last four mobile digits: 9901.'));
+  assert.ok(s.reasons.some((r: { text: string }) => /Rajesh Kapadia \(Father on this policy\)/.test(r.text)));
+  assert.equal(job.form.fields.customerMobile.status, 'MASKED');
+  assert.ok(!job.form.prefill.customerEmail, 'a missing email is fine: the form still loads');
+  const after = (await app(who, 'GET', `/family-groups/${group._id}`)).json.data;
+  assert.equal(after.policies.length, 0, 'a suggestion never links the policy');
 });

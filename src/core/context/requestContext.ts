@@ -24,6 +24,10 @@ export interface RequestContext {
   models?: import('../db/tenantModels.js').TenantModels;
   /** Effective permissions of the current membership (memberships/permissions.ts). */
   permissions?: readonly string[];
+  /** Set when the current member is an agent: their agent id (membership agentRef, else user id). */
+  agentId?: Types.ObjectId;
+  /** Agents: the agent ids whose policies they may see (themselves + their sub-agents with policies.team). */
+  agentIds?: Types.ObjectId[];
 }
 
 const storage = new AsyncLocalStorage<RequestContext>();
