@@ -33,6 +33,11 @@ export const AUDIT_RESOURCE_TYPES = [
   'Commission',
   'FamilyGroup',
   'FollowUp',
+  'InsurerGroup',
+  'CatalogInsurer',
+  'InsuranceType',
+  'InsuranceCompany',
+  'PortalLink',
 ] as const;
 
 export interface IAuditLog {

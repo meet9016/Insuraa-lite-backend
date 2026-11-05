@@ -35,6 +35,15 @@
  * Agent (matches.agent, when the user may assign agents): the printed agent / intermediary compared
  * with the Agent Master (agent.match.ts); prefill.agentId only for one clear match (same code or
  * mobile). The printed agent details are kept on the policy as printed (intermediary).
+ * Company master (matches.insurer.catalog): the printed insurer resolved to one LEGAL insurer of the
+ * platform catalogue and its group (masters.match.ts). Only an exact name / alias match (High) is
+ * used: it selects the company's entry linked to that insurer, or proposes adding it (linked) on
+ * save (prefill.catalogInsurerId). A partial or group-only match ("HDFC") lists the possible legal
+ * insurers for the user to choose; nothing is guessed.
+ * Insurance type (matches.insuranceType): the detected type and sub-type in the Insurance Type
+ * Master (prefill.insuranceTypeCode).
+ * Customers: each suggested customer has a confidence and the differences with the PDF (another
+ * mobile or email on file); insured persons who are already customers are listed too.
  * All of these are suggestions: nothing is linked or assigned until the user saves.
  */
 import { Types } from 'mongoose';
@@ -45,6 +54,9 @@ import { insurerKey, planKey } from '../insurers/insurer.model.js';
 import { getContext } from '../../../core/context/requestContext.js';
 import { FamilySuggestion, suggestGroups } from '../familyGroups/familyMatch.service.js';
 import { AgentCandidate, suggestAgents } from '../agents/agent.match.js';
+import { InsurerMatch, TypeMatch, matchInsurer, matchInsuranceType } from '../../platform/masters/masters.match.js';
+import { findCompanyByCatalog } from '../insurers/insurer.lookup.js';
+import { parseEmail, parseMobile, sameName } from '../../../core/validation/contact.js';
 
 export type FieldStatus = 'FOUND' | 'NOT_FOUND' | 'NOT_APPLICABLE' | 'MASKED' | 'NEEDS_REVIEW';
 export interface FieldInfo {
@@ -136,7 +148,9 @@ export interface PolicyPrefill {
     customers: { id: string; name: string; email: string; phone: string; reasons: string[] }[];
     /** The existing customer to use without asking (one clear match), else null. */
     autoCustomerId: string | null;
-    insurer: { extractedName: string | null; matchedId: string | null; candidates: { id: string; name: string }[] };
+    insurer: { extractedName: string | null; matchedId: string | null; candidates: { id: string; name: string }[]; catalog: InsurerMatch | null };
+    insuranceType: TypeMatch | null;
+    insuredCustomers: { insuredName: string; relationship: string | null; customers: { id: string; name: string; phone: string }[] }[];
     plan: { extractedName: string | null; matchedId: string | null; candidates: { id: string; name: string }[] };
     familyGroups: FamilySuggestion[];
     agent: { extracted: { name: string | null; code: string | null; phone: string | null; imdName: string | null }; candidates: AgentCandidate[]; autoAgentId: string | null } | null;
@@ -318,7 +332,18 @@ export const buildPolicyPrefill = async (job: IExtractionJob): Promise<PolicyPre
     const bare = data.customer_name.replace(/^(mr|mrs|ms|miss|dr|shri|smt)\.?\s+/i, '').trim();
     add(await Customer.find({ name: { $regex: `^(mr|mrs|ms|miss|dr|shri|smt)?\\.?\\s*${escapeRegex(bare)}$`, $options: 'i' } }).select('name email phone').limit(5).lean(), 'same name');
   }
-  const customers = [...reasons.values()].map(({ doc, reasons: why }) => ({ id: doc._id.toString(), name: doc.name, email: doc.email ?? '', phone: doc.phone, reasons: why }));
+  // How sure each suggestion is, and what differs from the PDF (never changed automatically).
+  const printedMobile = parseMobile(mobile);
+  const printedEmail = parseEmail(typeof data.customer_email === 'string' ? data.customer_email : null);
+  const customers = [...reasons.values()].map(({ doc, reasons: why }) => {
+    const onFile = parseMobile(doc.phone);
+    const conflicts: string[] = [];
+    if (printedMobile?.digits && onFile?.digits && printedMobile.digits !== onFile.digits) conflicts.push(`Mobile on file is ${doc.phone}; the PDF shows ${mobile}.`);
+    if (printedMobile?.masked && onFile?.digits && printedMobile.last4 && !onFile.digits.endsWith(printedMobile.last4)) conflicts.push(`The PDF's masked mobile (${mobile}) does not end like the number on file.`);
+    if (printedEmail?.email && doc.email && printedEmail.email !== doc.email.toLowerCase()) conflicts.push(`Email on file is ${doc.email}; the PDF shows ${printedEmail.email}.`);
+    const confidence = why.includes('same mobile') || why.includes('same email') ? 'High' : conflicts.length ? 'Low' : 'Medium';
+    return { id: doc._id.toString(), name: doc.name, email: doc.email ?? '', phone: doc.phone, reasons: why, confidence, conflicts };
+  });
   // A clear match is used automatically: the only customer with the same full mobile or email, or
   // the only one with the same name whose number ends like the (masked) printed one.
   const shownDigits = /[x*]/i.test(mobile) ? (mobile.match(/(\d+)$/)?.[1] ?? '') : '';
@@ -333,15 +358,25 @@ export const buildPolicyPrefill = async (job: IExtractionJob): Promise<PolicyPre
   const insurerName = typeof data.insurance_company_name === 'string' && data.insurance_company_name.trim() ? data.insurance_company_name.trim() : null;
   const companies = (await InsuranceCompany.find({}).select('name').lean()).map((c) => ({ _id: c._id, name: c.name, key: insurerKey(c.name) }));
   let matchedCompany: { _id: Types.ObjectId; name: string } | null = null;
+  let catalog: InsurerMatch | null = null;
   let companyCandidates: { _id: Types.ObjectId; name: string }[] = [];
   if (insurerName) {
     const key = insurerKey(insurerName);
     matchedCompany = companies.find((c) => c.key === key) ?? null;
-    if (!matchedCompany) {
+    catalog = await matchInsurer(insurerName);
+    // An exact catalogue match finds the entry linked to that legal insurer, whatever its name here.
+    if (!matchedCompany && catalog.insurer) matchedCompany = await findCompanyByCatalog(new Types.ObjectId(catalog.insurer.id));
+    if (matchedCompany && catalog.insurer) fields.insurer = { ...fields.insurer, note: `${catalog.insurer.legalName}${catalog.insurer.group ? ` (${catalog.insurer.group.name} group)` : ''}.` };
+    if (!matchedCompany && catalog.insurer) {
+      prefill.newInsuranceCompany = insurerName;
+      prefill.catalogInsurerId = catalog.insurer.id;
+      fields.insurer = { ...fields.insurer, note: `${catalog.insurer.legalName}${catalog.insurer.group ? ` (${catalog.insurer.group.name} group)` : ''}: new — added to your list of insurance companies when you save.` };
+    } else if (!matchedCompany) {
       const first = key.split(' ')[0];
       companyCandidates = companies.filter((c) => c.key.includes(key) || key.includes(c.key) || (first && c.key.split(' ')[0] === first)).slice(0, 5);
       prefill.newInsuranceCompany = insurerName;
-      if (companyCandidates.length) review('insurer', `Not exactly in your list. Similar: ${companyCandidates.map((c) => c.name).join(', ')}. Pick it if it is the same company; otherwise "${insurerName}" is added to your list when you save.`);
+      if (catalog.candidates.length) review('insurer', `Not an exact insurer name. Possible legal insurers: ${catalog.candidates.map((c) => c.legalName).join('; ')}. Choose the right one.`);
+      else if (companyCandidates.length) review('insurer', `Not exactly in your list. Similar: ${companyCandidates.map((c) => c.name).join(', ')}. Pick it if it is the same company; otherwise "${insurerName}" is added to your list when you save.`);
       else fields.insurer = { ...fields.insurer, note: `New: "${insurerName}" is added to your list of insurance companies when you save.` };
     }
   }
@@ -363,6 +398,11 @@ export const buildPolicyPrefill = async (job: IExtractionJob): Promise<PolicyPre
   prefill.insuranceCompanyId = matchedCompany?._id.toString() ?? '';
   prefill.companyPlanId = matchedPlan?._id.toString() ?? '';
   prefill.newInsuranceCompany ??= '';
+  prefill.catalogInsurerId ??= '';
+
+  // Insurance type and sub-type in the Insurance Type Master.
+  const insuranceType = await matchInsuranceType({ formType: typeof prefill.type === 'string' ? prefill.type : null, details, printed: [data.policy_type, data.plan_name].filter((x) => typeof x === 'string').join(' ') });
+  prefill.insuranceTypeCode = insuranceType.typeCode ?? '';
   prefill.newCompanyPlan ??= '';
 
   // Family group and agent suggestions (only for users who may use them).
@@ -388,13 +428,26 @@ export const buildPolicyPrefill = async (job: IExtractionJob): Promise<PolicyPre
       : { status: 'NEEDS_REVIEW', note: 'Possible agents found from the printed agent details. Choose one, or leave it unassigned.' };
   }
 
+  // Insured persons (other than the policyholder) who are already customers.
+  const holderName = str('customer_name');
+  const insuredCustomers: { insuredName: string; relationship: string | null; customers: { id: string; name: string; phone: string }[] }[] = [];
+  for (const p of persons) {
+    const n = typeof p.name === 'string' ? p.name.trim() : '';
+    if (n.length < 3 || (holderName && sameName(n, holderName))) continue;
+    const bare = n.replace(/^(mr|mrs|ms|miss|dr|shri|smt)\.?\s+/i, '').trim();
+    const found = await Customer.find({ name: { $regex: `^(mr|mrs|ms|miss|dr|shri|smt)?\\.?\\s*${escapeRegex(bare)}$`, $options: 'i' } }).select('name phone').limit(3).lean();
+    if (found.length) insuredCustomers.push({ insuredName: n, relationship: p.relationship ? String(p.relationship) : null, customers: found.map((c) => ({ id: c._id.toString(), name: c.name, phone: c.phone })) });
+  }
+
   return {
     prefill,
     fields,
     matches: {
       customers,
       autoCustomerId,
-      insurer: { extractedName: insurerName, matchedId: matchedCompany?._id.toString() ?? null, candidates: companyCandidates.map((c) => ({ id: c._id.toString(), name: c.name })) },
+      insurer: { extractedName: insurerName, matchedId: matchedCompany?._id.toString() ?? null, candidates: companyCandidates.map((c) => ({ id: c._id.toString(), name: c.name })), catalog },
+      insuranceType: insuranceType.typeCode ? insuranceType : null,
+      insuredCustomers,
       plan: { extractedName: planName, matchedId: matchedPlan?._id.toString() ?? null, candidates: planCandidates.map((p) => ({ id: p._id.toString(), name: p.name })) },
       familyGroups,
       agent,

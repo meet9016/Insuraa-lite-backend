@@ -29,6 +29,8 @@ import { CreatePolicyInput, ListPoliciesQuery, UpdatePolicyInput } from './polic
 import * as ExtractionService from '../../platform/extractions/extraction.service.js';
 import { getDocumentStore } from './policyDocuments.js';
 import { ensureCompany, ensurePlan } from '../insurers/insurer.lookup.js';
+import { CatalogInsurer } from '../../platform/masters/masters.model.js';
+import { ensurePolicyTypeCodes, resolveTypeCode } from './policyTypes.js';
 import { PolicyFilters } from './policy.validation.js';
 import { assertObjectId, policyScope } from './policyAccess.js';
 import { agentRefs, findAgentEntry } from '../agents/agent.directory.js';
@@ -77,12 +79,12 @@ const MOTOR_ONLY = ['odPremiumPaise', 'tpPremiumPaise'] as const;
  * On create, a company / plan given by name only is looked up and added when missing (an added
  * record stays in the list even if the save then fails; a retry reuses it).
  */
-const resolveInsurer = async (input: { insuranceCompanyId?: string | null; companyPlanId?: string | null; insurer?: string; planName?: string; newCompany?: string; newPlan?: string }, by?: Types.ObjectId) => {
+const resolveInsurer = async (input: { insuranceCompanyId?: string | null; companyPlanId?: string | null; insurer?: string; planName?: string; newCompany?: string; newPlan?: string; catalogInsurerId?: string | null }, by?: Types.ObjectId) => {
   const { InsuranceCompany, CompanyPlan } = tenantModels();
   const out: { insuranceCompanyId?: Types.ObjectId | null; companyPlanId?: Types.ObjectId | null; insurer?: string; planName?: string } = {};
   // Not in the list yet (e.g. read from the PDF): use the record with that name, or add it.
   if (by && !input.insuranceCompanyId && input.newCompany) {
-    const company = await ensureCompany(input.newCompany, by);
+    const company = await ensureCompany(input.newCompany, by, input.catalogInsurerId);
     input = { ...input, insuranceCompanyId: company._id.toString() };
   }
   if (by && input.insuranceCompanyId && !input.companyPlanId && input.newPlan) {
@@ -150,9 +152,10 @@ export const create = async (input: CreatePolicyInput, userId: Types.ObjectId) =
   const startDate = new Date(input.startDate);
   const endDate = new Date(input.endDate);
   checkDates(startDate, endDate);
-  const { activate, extractionJobId, insuranceCompanyId, companyPlanId, newInsuranceCompany, newCompanyPlan, ...rest } = input;
-  const insurer = await resolveInsurer({ insuranceCompanyId, companyPlanId, insurer: rest.insurer, planName: rest.planName, newCompany: newInsuranceCompany, newPlan: newCompanyPlan }, userId);
+  const { activate, extractionJobId, insuranceCompanyId, companyPlanId, newInsuranceCompany, newCompanyPlan, catalogInsurerId, insuranceTypeCode, ...rest } = input;
+  const insurer = await resolveInsurer({ insuranceCompanyId, companyPlanId, insurer: rest.insurer, planName: rest.planName, newCompany: newInsuranceCompany, newPlan: newCompanyPlan, catalogInsurerId }, userId);
   const fields = { ...formValues(rest as Record<string, unknown>, rest.type), ...insurer };
+  (fields as Record<string, unknown>).insuranceTypeCode = await resolveTypeCode(rest.type, (fields as { details?: Record<string, unknown> }).details, insuranceTypeCode);
   if (!fields.insurer) throw ApiError.badRequest('Choose or enter the insurance company.', 'INSURER_REQUIRED');
   const draft = { ...fields, startDate, endDate, customerId: new Types.ObjectId(input.customerId) } as unknown as Record<string, unknown> & Pick<IPolicy, 'endDate' | 'insurer' | 'sumInsuredPaise' | 'premiumPaise'>;
   // "Activate" on a policy that has already ended (e.g. an older policy uploaded for the record)
@@ -249,11 +252,17 @@ export const buildFilter = async (q: PolicyFilters): Promise<Record<string, unkn
   else if (q.status === 'Active') and.push({ status: 'Active', endDate: { $gte: startOfToday() } });
   else if (q.status) and.push({ status: q.status });
   if (q.type) and.push({ type: q.type });
+  if (q.insuranceType) and.push({ insuranceTypeCode: q.insuranceType });
+  if (q.insurerGroupId) {
+    const insurers = await CatalogInsurer.find({ groupId: new Types.ObjectId(q.insurerGroupId) }).select('_id').lean();
+    const ids = (await tenantModels().InsuranceCompany.find({ catalogInsurerId: { $in: insurers.map((i) => i._id) } }).select('_id').lean()).map((c) => c._id);
+    and.push({ insuranceCompanyId: { $in: ids } });
+  }
   if (q.customerId) and.push({ customerId: new Types.ObjectId(q.customerId) });
   if (q.insuranceCompanyId) and.push({ insuranceCompanyId: new Types.ObjectId(q.insuranceCompanyId) });
   if (q.familyGroupId) and.push({ familyGroupId: new Types.ObjectId(q.familyGroupId) });
   if (q.agentId) and.push({ agentId: q.agentId === 'none' ? null : new Types.ObjectId(q.agentId) });
-  if (q.subProduct) and.push({ $or: ['health_cover_type', 'motor_cover_type', 'policy_category'].map((k) => ({ [`details.${k}`]: q.subProduct })) });
+  if (q.subProduct) and.push({ $or: ['health_cover_type', 'motor_cover_type', 'vehicle_category', 'life_plan_category', 'policy_category'].map((k) => ({ [`details.${k}`]: q.subProduct })) });
   if (q.imd) {
     const rx = new RegExp(escapeRegex(q.imd.trim()), 'i');
     and.push({ $or: [{ imdName: rx }, { 'intermediary.name': rx }, { 'intermediary.code': rx }] });
@@ -297,12 +306,39 @@ const decorate = async <T extends Row>(rows: T[]) => {
   }));
 };
 
+/** Order of the status the list SHOWS (effectiveStatus: an Active policy past its end date is Expired). */
+const STATUS_ORDER: Record<string, number> = { Draft: 0, Active: 1, Expired: 2, Lapsed: 3, Cancelled: 4 };
+
+/**
+ * Status column sort: the shown status is worked out from status + end date, so it is not stored.
+ * Reads only id, status, end date and creation date of every matching policy (same scope and
+ * filters), sorts those, then loads the one page. Fine for tens of thousands of policies.
+ */
+const listByStatus = async (filter: Record<string, unknown>, q: ListPoliciesQuery, skip: number) => {
+  const { Policy } = tenantModels();
+  const keys = await Policy.find(filter).select('_id status endDate createdAt').lean();
+  const dir = q.sortDir === 'desc' ? -1 : 1;
+  keys.sort((a, b) => dir * ((STATUS_ORDER[effectiveStatus(a)] ?? 9) - (STATUS_ORDER[effectiveStatus(b)] ?? 9)) || b.createdAt.getTime() - a.createdAt.getTime());
+  const ids = keys.slice(skip, skip + q.limit).map((k) => k._id);
+  const found = await Policy.find({ _id: { $in: ids } }).select('-history').lean();
+  const byId = new Map(found.map((p) => [p._id.toString(), p]));
+  const rows = ids.map((id) => byId.get(id.toString())).filter((p): p is NonNullable<typeof p> => !!p);
+  const policies = await decorate(rows);
+  return { policies, total: keys.length, page: q.page, limit: q.limit, totalPages: Math.ceil(keys.length / q.limit) };
+};
+
 export const list = async (q: ListPoliciesQuery) => {
+  await ensurePolicyTypeCodes();
   const { Policy } = tenantModels();
   const filter = await buildFilter(q);
   const skip = (q.page - 1) * q.limit;
+  if (q.sortBy === 'status') return listByStatus(filter, q, skip);
+  // Column sort (case-insensitive, numbers in policy numbers compared as numbers); default newest first.
+  const found = q.sortBy
+    ? Policy.find(filter).sort({ [q.sortBy]: q.sortDir === 'desc' ? -1 : 1, _id: 1 }).collation({ locale: 'en', strength: 2, numericOrdering: true })
+    : Policy.find(filter).sort({ createdAt: -1 });
   const [rows, total] = await Promise.all([
-    Policy.find(filter).select('-history').sort({ createdAt: -1 }).skip(skip).limit(q.limit).lean(),
+    found.select('-history').skip(skip).limit(q.limit).lean(),
     Policy.countDocuments(filter),
   ]);
   const policies = await decorate(rows);
@@ -315,6 +351,7 @@ const day = (d?: Date | null) => (d ? new Date(d).toISOString().slice(0, 10) : '
 
 /** The filtered policies as spreadsheet rows (header first); at most EXPORT_LIMIT rows. */
 export const exportRows = async (q: PolicyFilters): Promise<{ rows: (string | number)[][]; truncated: boolean }> => {
+  await ensurePolicyTypeCodes();
   const { Policy } = tenantModels();
   const filter = await buildFilter(q);
   const found = await Policy.find(filter).select('-history -documents').sort({ createdAt: -1 }).limit(EXPORT_LIMIT + 1).lean();
@@ -414,13 +451,41 @@ export const getById = async (id: string) => {
   return { ...(withUsers as typeof decorated), claimCount, agentHistory };
 };
 
+/**
+ * Agents may correct their own policies (policies.update) but never the premium figures, the
+ * insurer, the policyholder or the policy number: those stay with the company's staff.
+ */
+const AGENT_LOCKED = [
+  'premiumPaise', 'netPremiumPaise', 'sumInsuredPaise', 'odPremiumPaise', 'tpPremiumPaise', 'addonPremiumPaise', 'basePremiumPaise', 'gstPaise', 'gstPercent',
+  'stampDutyPaise', 'maturityAmountPaise', 'premiumFrequency', 'insurer', 'insuranceCompanyId', 'newInsuranceCompany', 'catalogInsurerId', 'customerId', 'policyNumber', 'addons',
+];
+const same = (a: unknown, b: unknown) => {
+  const norm = (v: unknown): unknown => (v instanceof Types.ObjectId ? v.toString() : v === undefined ? null : v);
+  return JSON.stringify(norm(a)) === JSON.stringify(norm(b));
+};
+/** Refuses an agent's change to a locked field (sending the unchanged value, as the form does, is fine). */
+const assertAgentMayUpdate = (input: Record<string, unknown>, policy: Record<string, unknown>) => {
+  if (!getContext()?.agentId) return;
+  const locked = AGENT_LOCKED.filter((k) => {
+    if (input[k] === undefined) return false;
+    if (k === 'newInsuranceCompany' || k === 'catalogInsurerId') return !!input[k];
+    if (k === 'addons') return !same((input.addons as { name: string; premiumPaise?: number | null }[] | null)?.map((a) => [a.name, a.premiumPaise ?? null]) ?? [], ((policy.addons as { name: string; premiumPaise?: number | null }[] | null) ?? []).map((a) => [a.name, a.premiumPaise ?? null]));
+    return !same(input[k], policy[k]);
+  });
+  if (locked.length) throw ApiError.forbidden(`Agents can't change ${locked.join(', ')}. Ask your company to change it.`, 'AGENT_FIELD_LOCKED');
+};
+
 export const update = async (id: string, input: UpdatePolicyInput, userId: Types.ObjectId) => {
   const policy = await loadScoped(id);
   // Expired policies can still be corrected (e.g. after an upload); cancelled ones are closed.
   if (policy.status === 'Cancelled') throw ApiError.badRequest('Cancelled policies cannot be edited.', 'POLICY_CLOSED');
-  const { startDate, endDate, insuranceCompanyId, companyPlanId, newInsuranceCompany, newCompanyPlan, ...rest } = input;
-  const insurer = await resolveInsurer({ insuranceCompanyId, companyPlanId, newCompany: newInsuranceCompany, newPlan: newCompanyPlan }, userId);
+  const { startDate, endDate, insuranceCompanyId, companyPlanId, newInsuranceCompany, newCompanyPlan, catalogInsurerId, insuranceTypeCode, ...rest } = input;
+  assertAgentMayUpdate(input as Record<string, unknown>, policy.toObject() as unknown as Record<string, unknown>);
+  const insurer = await resolveInsurer({ insuranceCompanyId, companyPlanId, newCompany: newInsuranceCompany, newPlan: newCompanyPlan, catalogInsurerId }, userId);
   policy.set({ ...formValues(rest as Record<string, unknown>, rest.type ?? policy.type), ...insurer });
+  if (insuranceTypeCode !== undefined || rest.type !== undefined || rest.details !== undefined) {
+    policy.insuranceTypeCode = await resolveTypeCode(policy.type, policy.details as Record<string, unknown> | null, insuranceTypeCode ?? (rest.type !== undefined || rest.details !== undefined ? null : policy.insuranceTypeCode));
+  }
   if (startDate) policy.startDate = new Date(startDate);
   if (endDate) policy.endDate = new Date(endDate);
   checkDates(policy.startDate, policy.endDate);

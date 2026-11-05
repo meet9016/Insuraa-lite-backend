@@ -73,6 +73,9 @@ export const listFamilyGroupsQuerySchema = z.object({
   search: z.string().trim().max(100).optional(),
   /** small: 1-2 members; large: 3 or more; nopolicies: no linked policy. */
   size: z.enum(['all', 'small', 'large', 'nopolicies']).default('all'),
+  // Column sort (optional; default: name A-Z). members and policies are counts.
+  sortBy: z.enum(['name', 'createdAt', 'members', 'policies']).optional(),
+  sortDir: z.enum(['asc', 'desc']).default('asc'),
 });
 
 export type MemberInput = z.infer<typeof memberSchema>;

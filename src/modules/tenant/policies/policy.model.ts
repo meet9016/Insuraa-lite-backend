@@ -79,6 +79,8 @@ export interface IPolicy {
   policyNumber: string;
   customerId: Types.ObjectId;
   type: (typeof POLICY_TYPES)[number];
+  /** Insurance Type Master code (policyTypes.ts); the form type stays in `type`. */
+  insuranceTypeCode?: string | null;
   insurer: string;
   planName?: string;
   sumInsuredPaise: number;
@@ -143,6 +145,7 @@ export const policySchema = new Schema<IPolicy>(
     policyNumber: { type: String, required: true, trim: true, uppercase: true, maxlength: 50, immutable: true },
     customerId: { type: Schema.Types.ObjectId, required: true, immutable: true },
     type: { type: String, enum: POLICY_TYPES, required: true },
+    insuranceTypeCode: { type: String, trim: true, maxlength: 40, default: null },
     insurer: { type: String, required: true, trim: true, maxlength: 120 },
     planName: { type: String, trim: true, maxlength: 120 },
     sumInsuredPaise: { type: Number, required: true, min: 0 },
@@ -224,6 +227,8 @@ policySchema.plugin(tenantScopePlugin);
 policySchema.index({ tenantId: 1, policyNumber: 1 }, { unique: true });
 policySchema.index({ tenantId: 1, customerId: 1, createdAt: -1 });
 policySchema.index({ tenantId: 1, status: 1, endDate: 1 });
+policySchema.index({ tenantId: 1, insuranceTypeCode: 1 });
+policySchema.index({ tenantId: 1, insuranceCompanyId: 1 });
 // An agent's own policies (their list, counts and the policy scope of follow-ups and commissions).
 policySchema.index({ tenantId: 1, agentId: 1, createdAt: -1 });
 policySchema.index({ tenantId: 1, familyGroupId: 1 }, { partialFilterExpression: { familyGroupId: { $type: 'objectId' } } });

@@ -110,9 +110,12 @@ after(async () => {
 // ---------- permissions ----------
 
 test('agent permissions are capped: a grant outside what agents may hold is ignored', () => {
-  const p = perms.effectivePermissions('agent', ['customers.read', 'team.manage', 'policies.update']);
+  // Phase 3: agents manage their own customers and families (scoped on the server), nothing more.
+  const p = perms.effectivePermissions('agent', ['customers.delete', 'policies.create', 'claims.read', 'billing.read', 'team.manage', 'policies.update']);
   assert.ok(p.includes('policies.read') && p.includes('policies.update'));
-  assert.ok(!p.includes('customers.read') && !p.includes('team.manage') && !p.includes('policies.assign') && !p.includes('commissions.manage'));
+  assert.ok(p.includes('customers.read') && p.includes('familyGroups.manage'), 'own customers and families');
+  assert.ok(!p.includes('customers.delete') && !p.includes('policies.create') && !p.includes('claims.read') && !p.includes('billing.read'));
+  assert.ok(!p.includes('team.manage') && !p.includes('policies.assign') && !p.includes('commissions.manage') && !p.includes('agents.manage') && !p.includes('settings.manage'));
 });
 
 // ---------- assignment ----------

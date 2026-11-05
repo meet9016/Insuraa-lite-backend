@@ -9,6 +9,12 @@
  *   Insurance" and "CARE HEALTH INSURANCE LTD.") and is what extracted names are matched on.
  * Records are added by a user (Settings, or "Add" in the policy form) or when a policy is saved with
  * an insurance company / plan read from its PDF that is not in the list yet (insurer.lookup.ts).
+ *
+ * Company master (Phase 3): catalogInsurerId links the entry to ONE legal insurer of the platform
+ * catalogue (platform/masters), which gives its legal name, group (e.g. HDFC) and category. Several
+ * entries can never link to the same catalogue insurer (unique, sparse) and two entries linked to
+ * different legal insurers are never merged. aliases: other names this company has used for it.
+ * active=false hides it from new policies (old policies keep it). source: how it was added.
  */
 import { Schema, Types } from 'mongoose';
 import { tenantScopePlugin } from '../../../core/db/tenantScope.plugin.js';
@@ -18,6 +24,10 @@ export interface IInsuranceCompany {
   tenantId: Types.ObjectId;
   name: string;
   key: string;
+  catalogInsurerId?: Types.ObjectId | null;
+  aliases: string[];
+  active: boolean;
+  source: 'manual' | 'pdf' | 'catalog';
   createdBy: Types.ObjectId;
   createdAt: Date;
   updatedAt: Date;
@@ -58,12 +68,18 @@ export const insuranceCompanySchema = new Schema<IInsuranceCompany>(
   {
     name: { type: String, required: true, trim: true, minlength: 2, maxlength: 120 },
     key: { type: String, required: true },
+    catalogInsurerId: { type: Schema.Types.ObjectId, default: null },
+    aliases: { type: [{ type: String, trim: true, maxlength: 160 }], default: [] },
+    active: { type: Boolean, default: true },
+    source: { type: String, enum: ['manual', 'pdf', 'catalog'], default: 'manual' },
     createdBy: { type: Schema.Types.ObjectId, required: true, immutable: true },
   },
   { timestamps: true, toJSON: { versionKey: false } }
 );
 insuranceCompanySchema.plugin(tenantScopePlugin);
 insuranceCompanySchema.index({ tenantId: 1, key: 1 }, { unique: true });
+// One entry per legal insurer of the catalogue.
+insuranceCompanySchema.index({ tenantId: 1, catalogInsurerId: 1 }, { unique: true, partialFilterExpression: { catalogInsurerId: { $type: 'objectId' } } });
 
 export const companyPlanSchema = new Schema<ICompanyPlan>(
   {

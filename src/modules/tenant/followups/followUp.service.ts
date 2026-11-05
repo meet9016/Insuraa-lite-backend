@@ -217,7 +217,7 @@ export const list = async (q: ListFollowUpsQuery) => {
   }
   const filter = and.length ? { $and: and } : {};
   // Pending lists soonest first; history views newest first.
-  const sort: Record<string, 1 | -1> = ['today', 'pending', 'overdue', 'open'].includes(q.view) ? { dueAt: 1 } : { dueAt: -1 };
+  const sort: Record<string, 1 | -1> = q.sortBy ? { [q.sortBy]: q.sortDir === 'desc' ? -1 : 1, ...(q.sortBy === 'dueAt' ? {} : { dueAt: 1 }), _id: 1 } : ['today', 'pending', 'overdue', 'open'].includes(q.view) ? { dueAt: 1 } : { dueAt: -1 };
   const [rows, total, counts] = await Promise.all([
     FollowUp.find(filter).select('-history').sort(sort).skip((q.page - 1) * q.limit).limit(q.limit).lean(),
     FollowUp.countDocuments(filter),

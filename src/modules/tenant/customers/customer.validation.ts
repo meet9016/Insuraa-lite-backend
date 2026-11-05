@@ -38,3 +38,17 @@ export const listCustomersQuerySchema = z.object({
 export type CreateCustomerInput = z.infer<typeof createCustomerSchema>;
 export type UpdateCustomerInput = z.infer<typeof updateCustomerSchema>;
 export type ListCustomersQuery = z.infer<typeof listCustomersQuerySchema>;
+
+export const bookQuerySchema = z.object({
+  page: z.coerce.number().int().min(1).default(1),
+  limit: z.coerce.number().int().min(1).max(100).default(12),
+  search: z.string().trim().max(100).optional(),
+  filter: z.enum(['all', 'multi', 'renewals', 'overdue', 'unreachable']).default('all'),
+  sort: z.enum(['premium', 'name', 'policies', 'renewal', 'newest']).default('premium'),
+  // Optional direction from a column header; without it each sort keeps its usual direction.
+  dir: z.enum(['asc', 'desc']).optional(),
+});
+export const checkDuplicatesSchema = z
+  .object({ name: z.string().trim().max(120).optional(), phone: z.string().trim().max(30).optional(), email: z.string().trim().max(120).optional(), dateOfBirth: z.string().max(20).optional() })
+  .strict();
+export const mergeCustomerSchema = z.object({ intoId: z.string().regex(/^[a-f0-9]{24}$/i, 'Invalid id') }).strict();

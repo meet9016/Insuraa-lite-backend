@@ -61,7 +61,8 @@ const backfillLegacy = async (tenant: ITenant): Promise<ITenant> => {
   return (await Tenant.findById(tenant._id).lean()) as ITenant;
 };
 
-const resolveModels = async (tenant: ITenant): Promise<TenantModels> => {
+/** The business models of a tenant whose workspace is ready (also used by the public customer portal). */
+export const resolveModels = async (tenant: ITenant): Promise<TenantModels> => {
   switch (tenant.infra?.status) {
     case 'READY':
       return tenantConnections.getTenantModels(tenant);

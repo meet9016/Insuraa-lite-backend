@@ -55,3 +55,19 @@ export const verifySelectionToken = (token: string): SelectionPayload => {
   if (decoded.scope !== 'select') throw new jwt.JsonWebTokenError('Not a selection token');
   return decoded;
 };
+
+/**
+ * Customer portal session (scope 'portal'): one customer's portal link in one company, after the
+ * PIN was entered. Rejected by verifyAccessToken, so it can't reach the app or platform routes.
+ */
+export interface PortalPayload {
+  scope: 'portal';
+  tid: string;
+  lid: string;
+}
+export const generatePortalToken = (tenantId: string, linkId: string): string => sign({ scope: 'portal', tid: tenantId, lid: linkId } satisfies PortalPayload, '30m');
+export const verifyPortalToken = (token: string): PortalPayload => {
+  const decoded = verify(token) as PortalPayload;
+  if (decoded.scope !== 'portal' || !decoded.tid || !decoded.lid) throw new jwt.JsonWebTokenError('Not a portal token');
+  return decoded;
+};

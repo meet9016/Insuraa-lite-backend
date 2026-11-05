@@ -1277,3 +1277,49 @@ test('review form: a masked mobile and an insured family member suggest the exis
   const after = (await app(who, 'GET', `/family-groups/${group._id}`)).json.data;
   assert.equal(after.policies.length, 0, 'a suggestion never links the policy');
 });
+
+// ---------- phase 3: masters and customer intelligence on the review form ----------
+
+test('review form: the printed insurer resolves to its legal insurer and group; the type to the master; a group name only offers choices', async () => {
+  const who = await company();
+  const job = await readWith(who, { ...CARE_SAMPLE, policy_number: 'MST-0001', insurance_company_name: 'CARE HEALTH INSURANCE LIMITED' });
+  const { prefill, matches } = job.form;
+  assert.equal(matches.insurer.catalog.insurer.code, 'CARE_HEALTH');
+  assert.equal(prefill.catalogInsurerId, matches.insurer.catalog.insurer.id, 'linked when the company is added on save');
+  assert.equal(matches.insuranceType.typeCode, 'Health');
+  assert.equal(prefill.insuranceTypeCode, 'Health');
+  const hdfc = await readWith(who, { ...CARE_SAMPLE, policy_number: 'MST-0002', insurance_company_name: 'HDFC' });
+  assert.equal(hdfc.form.matches.insurer.catalog.insurer, null, 'a group name alone is never chosen');
+  assert.deepEqual(hdfc.form.matches.insurer.catalog.candidates.map((c: { code: string }) => c.code).sort(), ['HDFC_ERGO', 'HDFC_LIFE']);
+  assert.equal(hdfc.form.prefill.catalogInsurerId, '');
+  // Saving with the catalogue insurer adds ONE entry linked to it; a later variant of the name reuses it.
+  const customer = await newCustomer(who);
+  const saved = await app(who, 'POST', '/policies', policyBody(job, customer._id ?? customer.id, { newInsuranceCompany: 'CARE HEALTH INSURANCE LIMITED', catalogInsurerId: prefill.catalogInsurerId }));
+  assert.equal(saved.status, 201, JSON.stringify(saved.json));
+  assert.equal(saved.json.data.insuranceTypeCode, 'Health');
+  const again = await readWith(who, { ...CARE_SAMPLE, policy_number: 'MST-0003', insurance_company_name: 'Religare Health Insurance' });
+  assert.equal(again.form.prefill.insuranceCompanyId, saved.json.data.insuranceCompanyId, 'an old name of the same legal insurer finds the same entry');
+  const list = (await app(who, 'GET', '/insurers')).json.data;
+  assert.equal(list.filter((c: { catalog?: { code: string } }) => c.catalog?.code === 'CARE_HEALTH').length, 1);
+});
+
+test('review form: customer suggestions show conflicts; insured persons who are customers are listed; Personal Accident is recognised', async () => {
+  const who = await company();
+  await newCustomer(who, { name: 'Sample Holder', phone: '9876500111', email: 'onfile@example.com' });
+  const father = await newCustomer(who, { name: 'Rakesh Holder', phone: '9876500112' });
+  const job = await readWith(who, {
+    ...CARE_SAMPLE,
+    policy_number: 'MST-0004',
+    customer_name: 'Sample Holder',
+    customer_mobile: 'XXXXXX9999',
+    customer_email: 'pdf@example.com',
+    insured_persons: [{ name: 'Sample Holder', relationship: 'Self' }, { name: 'Rakesh Holder', relationship: 'Father' }],
+  });
+  const c = job.form.matches.customers.find((x: { name: string }) => x.name === 'Sample Holder');
+  assert.ok(c.conflicts.some((t: string) => /Email on file/.test(t)), 'different email on file');
+  assert.ok(c.conflicts.some((t: string) => /masked mobile/.test(t)), 'masked digits do not fit');
+  assert.equal(job.form.matches.autoCustomerId, null, 'never chosen automatically with conflicts');
+  assert.equal(job.form.matches.insuredCustomers[0].customers[0].id, father._id ?? father.id);
+  const pa = await readWith(who, { ...CARE_SAMPLE, policy_number: 'MST-0005', detected_insurance_type: 'Other', policy_category: 'Personal Accident' });
+  assert.equal(pa.form.prefill.insuranceTypeCode, 'PersonalAccident');
+});

@@ -53,6 +53,8 @@ export interface IFamilyGroup {
   address?: string | null;
   description?: string | null;
   members: FamilyMember[];
+  /** The agent who owns this family (created it from their portal); null for company families. */
+  ownerAgentId?: Types.ObjectId | null;
   phoneKeys: string[];
   last4Keys: string[];
   emailKeys: string[];
@@ -86,6 +88,7 @@ export const familyGroupSchema = new Schema<IFamilyGroup>(
     address: { type: String, trim: true, maxlength: 300, default: null },
     description: { type: String, trim: true, maxlength: 1000, default: null },
     members: { type: [memberSchema], default: [] },
+    ownerAgentId: { type: Schema.Types.ObjectId, default: null },
     phoneKeys: { type: [String], default: [] },
     last4Keys: { type: [String], default: [] },
     emailKeys: { type: [String], default: [] },
@@ -114,9 +117,11 @@ export const familyKeys = (g: Pick<IFamilyGroup, 'primaryContactMobile' | 'secon
 familyGroupSchema.pre('validate', function () {
   Object.assign(this, familyKeys(this));
 });
-familyGroupSchema.index({ tenantId: 1, nameKey: 1 }, { unique: true });
+// Names are unique per owner (the company, or one agent), so agents never learn of each other's families.
+familyGroupSchema.index({ tenantId: 1, ownerAgentId: 1, nameKey: 1 }, { unique: true });
 familyGroupSchema.index({ tenantId: 1, 'members.customerId': 1 });
 familyGroupSchema.index({ tenantId: 1, phoneKeys: 1 });
+familyGroupSchema.index({ tenantId: 1, ownerAgentId: 1 });
 familyGroupSchema.index({ tenantId: 1, last4Keys: 1 });
 familyGroupSchema.index({ tenantId: 1, emailKeys: 1 });
 familyGroupSchema.index({ tenantId: 1, nameKeys: 1 });

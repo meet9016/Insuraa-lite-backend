@@ -7,7 +7,8 @@
  *   - Policy 101 -> Agent 1, 102 -> Agent 2, 103 -> no agent: each agent sees only their own, in the
  *     list, details, search, export, dashboard summary, follow-ups and commissions; direct API calls
  *     for another agent's or another company's policy are refused
- *   - agents can't assign policies or read customers; the company is never taken from the request
+ *   - agents can't assign policies; they read only the customers of their own policies (Phase 3);
+ *     the company is never taken from the request
  *   - cross-company assignment is refused; a deactivated agent loses access at once and can't be
  *     given policies; an agent with no company gets NO_WORKSPACE at login
  * Prints PASS/FAIL per check and exits non-zero on any failure.
@@ -98,7 +99,8 @@ try {
   check('agent with one company goes straight in', a2Login.json.data?.next === 'app');
   const agent2 = a2Login.json.data.tokens.accessToken;
   const agent2Id = a2Login.json.data.user._id ?? a2Login.json.data.user.id;
-  check('agent permissions: own policies, follow-ups, commissions only', pick.json.data.permissions.includes('policies.read') && !pick.json.data.permissions.includes('customers.read') && !pick.json.data.permissions.includes('policies.assign'), JSON.stringify(pick.json.data.permissions));
+  const ap = pick.json.data.permissions;
+  check('agent permissions: own policies, customers, follow-ups, commissions; nothing company-wide', ap.includes('policies.read') && ap.includes('customers.read') && !ap.includes('customers.delete') && !ap.includes('policies.create') && !ap.includes('policies.assign') && !ap.includes('claims.read'), JSON.stringify(ap));
 
   // ---- three policies in Company One ----
   const customer = await call('POST', '/v1/app/customers', { token: owner1, body: { name: 'Ravi Kumar', phone: '9876500011' } });
@@ -130,7 +132,11 @@ try {
   check('export holds only own policies', csv.status === 200 && csv.text.trim().split('\r\n').length === 2 && csv.text.includes('E2E-101') && !csv.text.includes('E2E-102'));
   check('dashboard counts only own policies', (await call('GET', '/v1/app/policies/summary', { token: agent1 })).json.data?.totals.policies === 1);
   check('agent cannot assign policies (403)', (await call('POST', `/v1/app/policies/${p101}/agent`, { token: agent1, body: { agentId: agent1Id } })).status === 403);
-  check('agent cannot read customers (403)', (await call('GET', '/v1/app/customers', { token: agent1 })).status === 403);
+  const agentCustomers = await call('GET', '/v1/app/customers', { token: agent1 });
+  check('agent reads only the customers of their own policies', agentCustomers.status === 200 && agentCustomers.json.data.length === 1 && agentCustomers.json.data[0]._id === customerId, JSON.stringify(agentCustomers.json));
+  const stranger = await call('POST', '/v1/app/customers', { token: owner1, body: { name: 'Not Their Customer', phone: '9876500019' } });
+  check("agent cannot open a company customer that isn't theirs (404)", (await call('GET', `/v1/app/customers/${stranger.json.data?._id}`, { token: agent1 })).status === 404);
+  check('agent cannot delete customers (403)', (await call('DELETE', `/v1/app/customers/${customerId}`, { token: agent1 })).status === 403);
   check('agent cannot edit another agent\'s policy (403/404)', [403, 404].includes((await call('PATCH', `/v1/app/policies/${p102}`, { token: agent1, body: { notes: 'x' } })).status));
 
   // ---- follow-ups and commissions through the API ----

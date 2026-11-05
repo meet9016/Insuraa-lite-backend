@@ -31,6 +31,8 @@ export interface ICustomer {
   phoneLast4?: string | null;
   phoneMasked?: boolean;
   familySuggestionIgnoredKey?: string | null;
+  /** The agent who owns this customer (created it from their portal); null for company customers. */
+  ownerAgentId?: Types.ObjectId | null;
   dateOfBirth?: Date;
   gender?: 'Male' | 'Female' | 'Other';
   address?: {
@@ -60,6 +62,7 @@ export const customerSchema = new Schema<ICustomer>(
     phoneLast4: { type: String, default: null },
     phoneMasked: { type: Boolean, default: false },
     familySuggestionIgnoredKey: { type: String, default: null },
+    ownerAgentId: { type: Schema.Types.ObjectId, default: null },
     dateOfBirth: Date,
     gender: { type: String, enum: ['Male', 'Female', 'Other'] },
     address: {
@@ -90,5 +93,7 @@ customerSchema.index({ tenantId: 1, phone: 1 });
 // Matching customers and households by mobile number.
 customerSchema.index({ tenantId: 1, phoneDigits: 1 });
 customerSchema.index({ tenantId: 1, phoneLast4: 1 });
+// An agent's own customers.
+customerSchema.index({ tenantId: 1, ownerAgentId: 1 }, { partialFilterExpression: { ownerAgentId: { $type: 'objectId' } } });
 
 export const Customer: Model<ICustomer> = model<ICustomer>('Customer', customerSchema);

@@ -31,6 +31,9 @@ export const listFollowUpsQuerySchema = z.object({
   page: z.coerce.number().int().min(1).default(1),
   limit: z.coerce.number().int().min(1).max(100).default(20),
   view: z.enum(FOLLOW_UP_VIEWS).default('pending'),
+  // Column sort (optional; default: pending views soonest first, history newest first).
+  sortBy: z.enum(['dueAt', 'type', 'status']).optional(),
+  sortDir: z.enum(['asc', 'desc']).default('asc'),
   search: z.string().trim().max(100).optional(),
   policyId: objectId.optional(),
   type: type.optional(),

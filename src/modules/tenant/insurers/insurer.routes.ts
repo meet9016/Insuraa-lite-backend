@@ -10,16 +10,28 @@
  *   POST   /:id/plans   { name }     add a plan to a company           policies.create
  *   DELETE /:id                      remove an unused company          policies.delete
  *   DELETE /:id/plans/:planId        remove an unused plan             policies.delete
+ * Company master (Phase 3):
+ *   GET    /?all=true                entries incl. inactive, with catalogue insurer / group / usage   policies.read
+ *   GET    /catalog                  the platform catalogue of legal insurers and groups              policies.read
+ *   POST   /match       { name }     how a printed name resolves                                      policies.read
+ *   POST   /from-catalog { catalogInsurerId }  add a catalogue insurer to the list                   policies.create
+ *   PATCH  /:id                      rename, aliases, active, link to a legal insurer                 settings.manage
+ *   POST   /:id/merge   { intoId }   merge a duplicate entry into another (moves its policies)        settings.manage
  */
 import { Router } from 'express';
 import { asyncHandler } from '../../../core/http/asyncHandler.js';
 import { validate } from '../../../core/middlewares/validate.middleware.js';
 import { requirePermission } from '../../../core/middlewares/tenantContext.middleware.js';
 import * as InsurerController from './insurer.controller.js';
-import { insurerNameSchema } from './insurer.validation.js';
+import { fromCatalogSchema, insurerNameSchema, matchNameSchema, mergeCompanySchema, updateCompanySchema } from './insurer.validation.js';
 
 const router = Router();
-router.get('/', requirePermission('policies.read'), asyncHandler(InsurerController.list));
+router.get('/', requirePermission('policies.read'), asyncHandler(InsurerController.listAll));
+router.get('/catalog', requirePermission('policies.read'), asyncHandler(InsurerController.catalog));
+router.post('/match', requirePermission('policies.read'), validate({ body: matchNameSchema }), asyncHandler(InsurerController.match));
+router.post('/from-catalog', requirePermission('policies.create'), validate({ body: fromCatalogSchema }), asyncHandler(InsurerController.addFromCatalog));
+router.patch('/:id', requirePermission('settings.manage'), validate({ body: updateCompanySchema }), asyncHandler(InsurerController.update));
+router.post('/:id/merge', requirePermission('settings.manage'), validate({ body: mergeCompanySchema }), asyncHandler(InsurerController.merge));
 router.post('/', requirePermission('policies.create'), validate({ body: insurerNameSchema }), asyncHandler(InsurerController.addCompany));
 router.post('/:id/plans', requirePermission('policies.create'), validate({ body: insurerNameSchema }), asyncHandler(InsurerController.addPlan));
 router.delete('/:id', requirePermission('policies.delete'), asyncHandler(InsurerController.removeCompany));

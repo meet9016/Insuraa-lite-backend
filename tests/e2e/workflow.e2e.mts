@@ -381,7 +381,17 @@ try {
   const mcp = await call('GET', '/v1/app/customers', { token: xyzOwnerTok });
   const mcpMe = await call('GET', '/v1/auth/me', { token: xyzOwnerTok });
   check('D: mustChangePassword blocks business routes but allows /me', mcp.status === 403 && mcp.json.code === 'PASSWORD_CHANGE_REQUIRED' && mcpMe.status === 200 && mcpMe.json.data.mustChangePassword === true);
+  const wrongCurrent = await call('POST', '/v1/auth/change-password', { token: xyzOwnerTok, body: { currentPassword: 'Not-the-password-1', newPassword: PW.changed } });
+  const samePassword = await call('POST', '/v1/auth/change-password', { token: xyzOwnerTok, body: { currentPassword: PW.owner, newPassword: PW.owner } });
+  const shortPassword = await call('POST', '/v1/auth/change-password', { token: xyzOwnerTok, body: { currentPassword: PW.owner, newPassword: 'short' } });
+  check('D: change password refuses a wrong current password, the same password and a short one', wrongCurrent.status === 400 && samePassword.status === 400 && samePassword.json.code === 'PASSWORD_UNCHANGED' && shortPassword.status === 400);
+  const noAuthChange = await call('POST', '/v1/auth/change-password', { body: { currentPassword: PW.owner, newPassword: PW.changed } });
+  check('D: change password needs a signed-in user', noAuthChange.status === 401);
   const changed = await call('POST', '/v1/auth/change-password', { token: xyzOwnerTok, body: { currentPassword: PW.owner, newPassword: PW.changed } });
+  const oldTokenAfter = await call('GET', '/v1/auth/me', { token: xyzOwnerTok });
+  const oldPwLogin = await call('POST', '/v1/auth/login', { body: { email: 'owner@xyz.test', password: PW.owner } });
+  const newPwLogin = await call('POST', '/v1/auth/login', { body: { email: 'owner@xyz.test', password: PW.changed } });
+  check('D: after a password change the old access token stops working, the old password is refused and the new one signs in', oldTokenAfter.status === 401 && oldPwLogin.status === 401 && newPwLogin.status === 200);
   const xyzOwnerTok2 = changed.json.data?.tokens?.accessToken as string;
   check('D: after changing the password the user can work again', changed.status === 200 && (await call('GET', '/v1/app/customers', { token: xyzOwnerTok2 })).status === 200);
 

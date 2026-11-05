@@ -122,7 +122,8 @@ try {
   check('agent cannot create sub-agents (403)', (await call('POST', '/v1/app/agents', { token: mainTok, body: { firstName: 'X' } })).status === 403);
   check('agent cannot reassign policies (403)', (await call('POST', `/v1/app/policies/${p2}/agent`, { token: mainTok, body: { agentId: mainId } })).status === 403);
   check('agent cannot open billing (403)', (await call('GET', '/v1/app/billing', { token: subTok })).status === 403);
-  check('agent cannot open family groups (403)', (await call('GET', '/v1/app/family-groups', { token: subTok })).status === 403);
+  const agentFamilies = await call('GET', '/v1/app/family-groups', { token: subTok });
+  check('agent sees only their own family groups (none yet)', agentFamilies.status === 200 && agentFamilies.json.meta?.total === 0, JSON.stringify(agentFamilies.json));
 
   // ---- follow-ups, commissions, dashboard within the hierarchy ----
   const fu = await call('POST', '/v1/app/follow-ups', { token: subTok, body: { policyId: p2, date: inFuture(2), time: '10:30', type: 'Renewal', priority: 'High' } });
@@ -153,6 +154,7 @@ try {
   check('no family yet: no suggestion', sug.status === 200 && sug.json.data.length === 0);
   const fam = await call('POST', '/v1/app/family-groups', { token: owner1, body: { name: "Kapadia's Family", members: [{ name: 'Rajesh Kapadia', relationship: 'Self', customerId: customer.json.data._id }, { name: 'Harshit Kapadia', relationship: 'Son', customerId: son.json.data._id }], policyIds: [p1, p2, p3] } });
   check('family created with three policies of two policyholders and two insurers', fam.status === 201 && fam.json.data?.policies?.length === 3, JSON.stringify(fam.json));
+  check("the company's family is not visible to the sub-agent (404)", (await call('GET', `/v1/app/family-groups/${fam.json.data?._id}`, { token: subTok })).status === 404);
   const sug2 = await call('POST', '/v1/app/family-groups/suggestions', { token: owner1, body: { mobile: '98765 43210' } });
   check('same mobile -> High confidence suggestion', sug2.json.data?.[0]?.confidence === 'High');
   const masked = await call('POST', '/v1/app/family-groups/suggestions', { token: owner1, body: { mobile: 'XXXXXX3210' } });

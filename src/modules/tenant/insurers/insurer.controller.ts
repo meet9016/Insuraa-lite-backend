@@ -9,10 +9,6 @@ import * as InsurerService from './insurer.service.js';
 
 const actor = (req: Request) => new Types.ObjectId(req.auth!.sub);
 
-export const list = async (_req: Request, res: Response): Promise<void> => {
-  ApiResponse.success(res, 'Insurance companies', await InsurerService.list());
-};
-
 export const addCompany = async (req: Request, res: Response): Promise<void> => {
   ApiResponse.created(res, 'Insurance company added', await InsurerService.addCompany(req.body.name, actor(req)));
 };
@@ -29,4 +25,23 @@ export const removeCompany = async (req: Request, res: Response): Promise<void> 
 export const removePlan = async (req: Request, res: Response): Promise<void> => {
   await InsurerService.removePlan(String(req.params.id), String(req.params.planId));
   ApiResponse.success(res, 'Plan removed', null);
+};
+
+export const listAll = async (req: Request, res: Response): Promise<void> => {
+  ApiResponse.success(res, 'Insurance companies', await InsurerService.list({ includeInactive: req.query.all === 'true' }));
+};
+export const catalog = async (_req: Request, res: Response): Promise<void> => {
+  ApiResponse.success(res, 'Insurer catalogue', await InsurerService.catalog());
+};
+export const match = async (req: Request, res: Response): Promise<void> => {
+  ApiResponse.success(res, 'Match', await InsurerService.match(req.body.name));
+};
+export const addFromCatalog = async (req: Request, res: Response): Promise<void> => {
+  ApiResponse.created(res, 'Insurance company added', await InsurerService.addFromCatalog(req.body.catalogInsurerId, actor(req)));
+};
+export const update = async (req: Request, res: Response): Promise<void> => {
+  ApiResponse.success(res, 'Insurance company saved', await InsurerService.update(String(req.params.id), req.body, actor(req)));
+};
+export const merge = async (req: Request, res: Response): Promise<void> => {
+  ApiResponse.success(res, 'Insurance companies merged', await InsurerService.merge(String(req.params.id), req.body.intoId, actor(req)));
 };

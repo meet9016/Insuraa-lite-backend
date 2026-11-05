@@ -228,3 +228,32 @@ PowerShell: write the separator quoted there, `npm run tenants:migrate-lifecycle
 - The PDF review form (`prefill.ts`) gets `matches.familyGroups` and `matches.agent` (printed agent
   code / mobile / name / earlier assignments). Only one clear agent match (same code or mobile) is
   pre-selected; the printed agent details are kept on the policy as printed.
+
+## Phase 3: masters, Customer Book, agent portfolios, customer portal
+
+- **Insurance masters** (platform, `modules/platform/masters`, Super Admin `/v1/platform/masters`):
+  insurer groups (e.g. HDFC), legal insurers (HDFC Life and HDFC ERGO stay separate, each with its
+  legal name, category and aliases; a name or alias belongs to one insurer only) and insurance
+  types with sub-types (`formType` = the policy form, `subTypeField` = the policy detail holding
+  the sub-type). Built-in records are added on start if missing (`masters.seed.ts`); nothing is
+  deleted, only deactivated. Printed names resolve with `masters.match.ts`: only an exact name /
+  alias is chosen automatically; a group name alone ("HDFC") or a partial name offers choices.
+- **Company master** (`/v1/app/insurers`): each company's list links entries to a legal insurer
+  (`catalogInsurerId`); name variations reuse the same entry; duplicates of one insurer can be
+  merged (`settings.manage`), two legal insurers never. `GET /insurance-types` for the client.
+- **Policies** keep `type` (the form) and get `insuranceTypeCode` (the master type, e.g.
+  PersonalAccident); filters `insuranceType`, `insurerGroupId`. Agents can't change premium
+  figures, insurer or policyholder (`AGENT_FIELD_LOCKED`; unchanged values are accepted).
+- **Customers** (`customerAccess.ts`): `ownerAgentId`; agents see their own customers and the
+  customers of the policies they can see (main agents: their sub-agents' too). Agents update
+  contact details; renaming only their own customers; no delete / merge. Customer Book:
+  `GET /customers/book/summary`, `GET /customers/book`, `GET /customers/:id/profile`; duplicates
+  (`/duplicates`, `/check-duplicates`, `/:id/duplicates`) and confirmed merges (`/:id/merge`).
+- **Families** get `ownerAgentId`; agents manage only their own; inside a family they see only
+  their policies (`hiddenPolicies` counts the rest). Names are unique per owner.
+- **Customer portal** (`modules/tenant/portal`): `POST /customers/:id/portal-links` returns the link
+  and PIN once (only hashes are stored); public `/v1/portal/session`, `/me`, documents; 5 wrong PINs
+  lock for 15 minutes; revoking ends open sessions.
+- **Existing data**: filled in lazily on first use, or in one go with
+  `npm run phase3:backfill [-- --apply] [--link-policies]` (dry run by default).
+- Tests: `tests/unit/crmPhase3.test.ts`, `npm run test:phase3` (HTTP, port 5059).

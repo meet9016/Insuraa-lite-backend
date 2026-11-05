@@ -220,7 +220,7 @@ export const list = async (q: ListCommissionsQuery) => {
   const { Commission } = tenantModels();
   const filter = buildFilter(q);
   const [rows, total, totals] = await Promise.all([
-    Commission.find(filter).select('-history').sort({ createdAt: -1 }).skip((q.page - 1) * q.limit).limit(q.limit).lean(),
+    (q.sortBy ? Commission.find(filter).sort({ [q.sortBy]: q.sortDir === 'desc' ? -1 : 1, _id: 1 }).collation({ locale: 'en', strength: 2, numericOrdering: true }) : Commission.find(filter).sort({ createdAt: -1 })).select('-history').skip((q.page - 1) * q.limit).limit(q.limit).lean(),
     Commission.countDocuments(filter),
     totalsFor(filter),
   ]);

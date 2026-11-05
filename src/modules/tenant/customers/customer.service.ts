@@ -1,12 +1,20 @@
 /**
  * Customer business logic for the current tenant: create (with plan-limit check), list with
- * search and paging, get, update and delete. A masked mobile number never replaces a full one on
- * update (the full number is kept).
+ * search and paging, profile, update, duplicates, merge and delete.
  *
  * Models come from tenantModels(): the tenant's own database (READY) or the shared legacy
  * collection (LEGACY_SHARED), chosen by tenantContext from the verified token and membership.
  * tenantScopePlugin still filters by tenantId as a second layer. Creator names are looked up in
  * the platform database (attachUsers), not populated across databases.
+ *
+ * Agents (customerAccess.ts): see and change only their own customers and the customers of the
+ * policies they can see; a customer they create is theirs (ownerAgentId). They can update contact
+ * and profile details; renaming the customer (the policyholder's name on its policies) is only for
+ * customers they own. They can't delete or merge customers.
+ * Editing a customer never changes a policy's insured persons or nominee (stored on the policy).
+ * A masked mobile number never replaces a full one on update (the full number is kept).
+ * Merging (customers.delete) moves the policies, claims, family memberships and portal links of
+ * one customer to another and removes it; it is audited and never done automatically.
  *
  * There is no tenantId parameter on purpose: the context decides.
  */
@@ -15,17 +23,22 @@ import { ApiError } from '../../../core/http/apiError.js';
 import { getTenantId } from '../../../core/context/requestContext.js';
 import { tenantModels } from '../../../core/db/tenantModels.js';
 import { attachUsers } from '../../../core/db/creators.js';
-import * as TenantService from '../../platform/tenants/tenant.service.js';
+import { escapeRegex } from '../../../core/validation/common.js';
 import { mobileKeys, parseMobile } from '../../../core/validation/contact.js';
+import * as TenantService from '../../platform/tenants/tenant.service.js';
+import * as AuditService from '../../platform/audit/audit.service.js';
+import { currentAgentId } from '../policies/policyAccess.js';
 import { ICustomer } from './customer.model.js';
 import { CreateCustomerInput, UpdateCustomerInput, ListCustomersQuery } from './customer.validation.js';
-
-/** Escape user input before putting it in a regex. */
-const escapeRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+import { assertCustomerAccess, customerScope, newOwner, ownsCustomer } from './customerAccess.js';
+import { findDuplicates } from './customerMatch.js';
 
 const assertId = (id: string) => {
   if (!Types.ObjectId.isValid(id)) throw ApiError.badRequest('Invalid customer id.');
 };
+
+const audit = (actor: Types.ObjectId, action: string, id: Types.ObjectId, metadata: Record<string, unknown> = {}) =>
+  AuditService.record({ actor: { kind: 'user', id: actor.toString() }, action: `tenant.customer.${action}`, resourceType: 'Customer', resourceId: id.toString(), metadata: { tenantId: getTenantId()?.toString(), ...metadata } });
 
 export const create = async (input: CreateCustomerInput, userId: Types.ObjectId): Promise<ICustomer> => {
   const { Customer } = tenantModels();
@@ -39,8 +52,10 @@ export const create = async (input: CreateCustomerInput, userId: Types.ObjectId)
       ...input,
       email,
       dateOfBirth: input.dateOfBirth ? new Date(input.dateOfBirth) : undefined,
+      ownerAgentId: newOwner(),
       createdBy: userId,
     });
+    await audit(userId, 'created', customer._id, { byAgent: !!newOwner() });
     return customer.toJSON() as ICustomer;
   } catch (error) {
     await TenantService.releaseQuota(tenantId, 'customers');
@@ -50,7 +65,7 @@ export const create = async (input: CreateCustomerInput, userId: Types.ObjectId)
 
 export const list = async (q: ListCustomersQuery) => {
   const { Customer } = tenantModels();
-  const filter: Record<string, unknown> = {};
+  const filter: Record<string, unknown> = { ...(await customerScope()) };
   if (q.status) filter.status = q.status;
   if (q.search) {
     const rx = new RegExp(escapeRegex(q.search.trim()), 'i');
@@ -67,14 +82,25 @@ export const list = async (q: ListCustomersQuery) => {
 
 export const getById = async (id: string) => {
   assertId(id);
+  await assertCustomerAccess(id);
   const customer = await tenantModels().Customer.findById(id).lean();
   if (!customer) throw ApiError.notFound('Customer not found');
   return (await attachUsers([customer], ['createdBy']))[0];
 };
 
-export const update = async (id: string, input: UpdateCustomerInput) => {
+/** Fields an agent may change on a customer they don't own (contact and profile, not the name). */
+const AGENT_NOT_OWNER_LOCKED = ['name', 'status'];
+
+export const update = async (id: string, input: UpdateCustomerInput, actorId?: Types.ObjectId) => {
   assertId(id);
+  await assertCustomerAccess(id);
   const { Customer } = tenantModels();
+  const current = await Customer.findById(id).select('phone ownerAgentId name status').lean();
+  if (!current) throw ApiError.notFound('Customer not found');
+  if (currentAgentId() && !ownsCustomer(current)) {
+    const locked = AGENT_NOT_OWNER_LOCKED.filter((k) => (input as Record<string, unknown>)[k] !== undefined && (input as Record<string, unknown>)[k] !== (current as unknown as Record<string, unknown>)[k]);
+    if (locked.length) throw ApiError.forbidden("This customer belongs to your company; you can update contact details but not the name. Ask your company to change it.", 'CUSTOMER_FIELD_LOCKED');
+  }
   const { email: _email, ...rest } = input;
   const update: Record<string, unknown> = { ...rest };
   const unset: Record<string, ''> = {};
@@ -88,8 +114,6 @@ export const update = async (id: string, input: UpdateCustomerInput) => {
   if (input.dateOfBirth) update.dateOfBirth = new Date(input.dateOfBirth);
   if (input.phone !== undefined) {
     // A masked number (e.g. from a policy PDF) never replaces a full one already on record.
-    const current = await Customer.findById(id).select('phone').lean();
-    if (!current) throw ApiError.notFound('Customer not found');
     const incoming = parseMobile(input.phone);
     const existing = parseMobile(current.phone);
     if (incoming?.masked && existing && !existing.masked) delete update.phone;
@@ -98,16 +122,71 @@ export const update = async (id: string, input: UpdateCustomerInput) => {
 
   const updated = await Customer.findByIdAndUpdate(id, { $set: update, ...(Object.keys(unset).length ? { $unset: unset } : {}) }, { returnDocument: 'after', runValidators: true }).lean();
   if (!updated) throw ApiError.notFound('Customer not found');
+  if (actorId) await audit(actorId, 'updated', updated._id, { fields: Object.keys(input) });
   return (await attachUsers([updated], ['createdBy']))[0];
 };
 
 export const remove = async (id: string): Promise<void> => {
   assertId(id);
+  await assertCustomerAccess(id);
   const { Customer, Policy } = tenantModels();
   if (await Policy.exists({ customerId: new Types.ObjectId(id) })) {
-    throw ApiError.conflict('This customer has policies. Cancel or remove them first.', 'CUSTOMER_HAS_POLICIES');
+    throw ApiError.conflict('This customer has policies, so the record is kept.', 'CUSTOMER_HAS_POLICIES');
   }
   const deleted = await Customer.findByIdAndDelete(id);
   if (!deleted) throw ApiError.notFound('Customer not found');
   await TenantService.releaseQuota(deleted.tenantId, 'customers');
+};
+
+/** Possible duplicates of an existing customer, or of details being entered (before saving). */
+export const duplicatesOf = async (id: string) => {
+  assertId(id);
+  await assertCustomerAccess(id);
+  const c = await tenantModels().Customer.findById(id).select('name phone email dateOfBirth').lean();
+  if (!c) throw ApiError.notFound('Customer not found');
+  return findDuplicates(c, c._id);
+};
+export const checkDuplicates = (input: { name?: string; phone?: string; email?: string; dateOfBirth?: string }) => findDuplicates(input);
+
+/**
+ * Merges customer `id` into `intoId` (confirmed by the user): policies, claims, family memberships
+ * and portal links move to the kept customer; empty details of the kept customer are filled from
+ * the merged one; the merged customer is deleted (its customer slot is given back).
+ */
+export const merge = async (id: string, intoId: string, actorId: Types.ObjectId) => {
+  assertId(id);
+  assertId(intoId);
+  if (id === intoId) throw ApiError.badRequest('Choose two different customers.');
+  const { Customer, Policy, Claim, FamilyGroup, PortalLink } = tenantModels();
+  const [from, into] = await Promise.all([Customer.findById(id), Customer.findById(intoId)]);
+  if (!from || !into) throw ApiError.notFound('Customer not found');
+  const tenantId = getTenantId()!;
+  const fromId = from._id;
+  // Policies and claims keep their customer as immutable on the model (Mongoose would silently skip
+  // it); a confirmed merge is the one deliberate exception, written directly and recorded.
+  const policies = await Policy.collection.updateMany(
+    { tenantId, customerId: fromId },
+    { $set: { customerId: into._id }, $push: { history: { at: new Date(), by: actorId, action: 'customer_merged', from: fromId.toString(), to: into._id.toString() } } } as never
+  );
+  const claims = await Claim.collection.updateMany({ tenantId, customerId: fromId }, { $set: { customerId: into._id } });
+  // Family memberships: re-point, or drop the merged one where the kept customer is already a member.
+  const groups = await FamilyGroup.find({ 'members.customerId': fromId });
+  for (const g of groups) {
+    const hasInto = g.members.some((m) => m.customerId?.equals(into._id));
+    g.members = g.members.filter((m) => !(hasInto && m.customerId?.equals(fromId))) as typeof g.members;
+    for (const m of g.members) if (m.customerId?.equals(fromId)) m.customerId = into._id;
+    await g.save();
+  }
+  await PortalLink.updateMany({ customerId: fromId }, { $set: { customerId: into._id } });
+  for (const k of ['email', 'dateOfBirth', 'gender', 'notes'] as const) if (!into.get(k) && from.get(k)) into.set(k, from.get(k));
+  if (!into.address?.street && from.address?.street) into.address = from.address;
+  if ((parseMobile(into.phone)?.digits ?? null) === null && parseMobile(from.phone)?.digits) into.phone = from.phone;
+  if (!into.ownerAgentId && from.ownerAgentId) into.ownerAgentId = from.ownerAgentId;
+  const email = from.email;
+  await Customer.deleteOne({ _id: fromId });
+  if (email && !into.email) into.email = email;
+  await into.save();
+  await TenantService.releaseQuota(tenantId, 'customers');
+  await audit(actorId, 'merged', into._id, { mergedId: fromId.toString(), mergedName: from.name, policies: policies.modifiedCount, claims: claims.modifiedCount, families: groups.length });
+  return { kept: (await attachUsers([into.toJSON() as ICustomer], ['createdBy']))[0], moved: { policies: policies.modifiedCount, claims: claims.modifiedCount, families: groups.length } };
 };

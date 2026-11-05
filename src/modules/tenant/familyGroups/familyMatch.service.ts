@@ -14,7 +14,8 @@
  * Low = one supporting signal. Weak signals alone are never suggested.
  *
  * Masked numbers are hints, never proof: four matching digits do not make two people the same.
- * Everything is read through the tenant models, so only the current company's records are used.
+ * Everything is read through the tenant models, so only the current company's records are used, and
+ * for agents only their own customers, families and the policies they can see (customerAccess.ts).
  * Records saved before the matching keys existed get them on first use (ensureKeys, once per
  * company per server run).
  */
@@ -25,6 +26,8 @@ import { getTenantId } from '../../../core/context/requestContext.js';
 import { ApiError } from '../../../core/http/apiError.js';
 import { MobileInfo, maskedFits, mobileKeys, normalizeName, parseEmail, parseMobile, sameName, showMobile, surnameOf } from '../../../core/validation/contact.js';
 import { RELATIONSHIPS, familyKeys } from './familyGroup.model.js';
+import { policyScope } from '../policies/policyAccess.js';
+import { customerScope, familyScope } from '../customers/customerAccess.js';
 
 export type Confidence = 'High' | 'Medium' | 'Low';
 export interface Reason {
@@ -135,7 +138,7 @@ export const suggestGroups = async (s: PersonSignals): Promise<FamilySuggestion[
 
   // Groups that already hold another policy of these customers.
   const viaPolicies = customerIds.length
-    ? await Policy.find({ customerId: { $in: customerIds }, familyGroupId: { $ne: null }, ...(s.policyId && Types.ObjectId.isValid(s.policyId) ? { _id: { $ne: new Types.ObjectId(s.policyId) } } : {}) })
+    ? await Policy.find({ ...policyScope(), customerId: { $in: customerIds }, familyGroupId: { $ne: null }, ...(s.policyId && Types.ObjectId.isValid(s.policyId) ? { _id: { $ne: new Types.ObjectId(s.policyId) } } : {}) })
         .select('familyGroupId policyNumber')
         .limit(50)
         .lean()
@@ -145,7 +148,7 @@ export const suggestGroups = async (s: PersonSignals): Promise<FamilySuggestion[
   if (mobile?.digits) contactOr.push({ phoneDigits: mobile.digits });
   if (mobile?.masked && mobile.last4) contactOr.push({ phoneMasked: false, phoneLast4: mobile.last4 });
   if (email?.email) contactOr.push({ email: email.email });
-  const contacts = contactOr.length ? await tenantModels().Customer.find({ $or: contactOr }).select('_id').limit(50).lean() : [];
+  const contacts = contactOr.length ? await tenantModels().Customer.find({ $and: [{ $or: contactOr }, await customerScope()] }).select('_id').limit(50).lean() : [];
   const or: Record<string, unknown>[] = [];
   if (customerIds.length || contacts.length) or.push({ 'members.customerId': { $in: [...customerIds, ...contacts.map((c) => c._id)] } });
   if (viaPolicies.length) or.push({ _id: { $in: viaPolicies.map((p) => p.familyGroupId) } });
@@ -156,7 +159,7 @@ export const suggestGroups = async (s: PersonSignals): Promise<FamilySuggestion[
   if (!or.length) return [];
   const filter: Record<string, unknown> = { $or: or };
   if (s.excludeGroupId && Types.ObjectId.isValid(s.excludeGroupId)) filter._id = { $ne: new Types.ObjectId(s.excludeGroupId) };
-  const groups = await withCustomerKeys(await FamilyGroup.find(filter).limit(30).lean());
+  const groups = await withCustomerKeys(await FamilyGroup.find({ ...filter, ...familyScope() }).limit(30).lean());
 
   const out: FamilySuggestion[] = [];
   for (const g of groups) {
@@ -210,7 +213,7 @@ const day = (d?: Date | string | null) => (d ? new Date(d).toISOString().slice(0
  */
 export const suggestForGroup = async (groupId: string) => {
   await ensureKeys();
-  const found = await tenantModels().FamilyGroup.findById(groupId).lean();
+  const found = Types.ObjectId.isValid(groupId) ? await tenantModels().FamilyGroup.findOne({ _id: new Types.ObjectId(groupId), ...familyScope() }).lean() : null;
   if (!found) throw ApiError.notFound('Family group not found');
   const [g] = await withCustomerKeys([found]);
   return suggestFor(g, { familyGroupId: g._id }, 'which is in this family');
@@ -223,7 +226,7 @@ export const suggestForGroup = async (groupId: string) => {
 export const suggestForPeople = async (customerIds: string[]) => {
   await ensureKeys();
   const ids = customerIds.filter((id) => Types.ObjectId.isValid(id)).map((id) => new Types.ObjectId(id));
-  const customers = await tenantModels().Customer.find({ _id: { $in: ids } }).select('name phone email').lean();
+  const customers = await tenantModels().Customer.find({ $and: [{ _id: { $in: ids } }, await customerScope()] }).select('name phone email').lean();
   const members = customers.map((c) => ({ name: c.name, customerId: c._id, mobile: c.phone, email: c.email ?? null }));
   const keys = familyKeys({ primaryContactMobile: null, secondaryMobile: null, email: null, members: members as never });
   return suggestFor({ members, ...keys }, { customerId: { $in: ids } }, 'of a selected member');
@@ -250,7 +253,8 @@ const suggestFor = async (g: Household, own: Record<string, unknown>, ownLabel: 
   };
 
   // 1. People on the household's own policies (explicit relationship data on the policy).
-  const policies = await Policy.find(own).select('policyNumber customerId insuredPersons').limit(200).lean();
+  const cScope = await customerScope();
+  const policies = await Policy.find({ ...own, ...policyScope() }).select('policyNumber customerId insuredPersons').limit(200).lean();
   const holders = await Customer.find({ _id: { $in: policies.map((p) => p.customerId) } }).select('name phone email gender dateOfBirth').lean();
   const holderById = new Map(holders.map((c) => [c._id.toString(), c]));
   for (const p of policies) {
@@ -273,7 +277,7 @@ const suggestFor = async (g: Household, own: Record<string, unknown>, ownLabel: 
   if (g.phoneKeys.length) or.push({ phoneDigits: { $in: g.phoneKeys } });
   if (g.emailKeys.length) or.push({ email: { $in: g.emailKeys } });
   if (g.last4Keys.length) or.push({ phoneMasked: true, phoneLast4: { $in: g.last4Keys } });
-  const contacts = or.length ? await Customer.find({ $or: or, _id: { $nin: memberIds } }).select('name phone phoneDigits phoneMasked email gender dateOfBirth').limit(30).lean() : [];
+  const contacts = or.length ? await Customer.find({ $and: [{ $or: or, _id: { $nin: memberIds } }, cScope] }).select('name phone phoneDigits phoneMasked email gender dateOfBirth').limit(30).lean() : [];
   const surnames = new Set(g.members.map((m) => surnameOf(m.name)).filter(Boolean));
   for (const c of contacts) {
     if (isMember(c.name, c._id)) continue;
@@ -289,7 +293,7 @@ const suggestFor = async (g: Household, own: Record<string, unknown>, ownLabel: 
   // 3. Policies of member customers (and of customers with the household's numbers) not in it yet.
   const customerPool = [...memberIds, ...contacts.filter((c) => (c.phoneDigits && g.phoneKeys.includes(c.phoneDigits)) || (c.email && g.emailKeys.includes(c.email))).map((c) => c._id)];
   const loose = customerPool.length
-    ? await Policy.find({ customerId: { $in: customerPool }, $or: [{ familyGroupId: null }, { familyGroupId: { $exists: false } }] }).select('policyNumber type insurer customerId endDate').limit(30).lean()
+    ? await Policy.find({ ...policyScope(), customerId: { $in: customerPool }, $or: [{ familyGroupId: null }, { familyGroupId: { $exists: false } }] }).select('policyNumber type insurer customerId endDate').limit(30).lean()
     : [];
   const owners = await Customer.find({ _id: { $in: loose.map((p) => p.customerId) } }).select('name').lean();
   const ownerName = new Map(owners.map((o) => [o._id.toString(), o.name]));
@@ -333,6 +337,7 @@ const proposalKey = (customerIds: string[], policyIds: string[]) =>
 export const discoverHouseholds = async (): Promise<HouseholdProposal[]> => {
   await ensureKeys();
   const { Customer, Policy, FamilyGroup } = tenantModels();
+  const discoverScope = await customerScope();
   const parent = new Map<string, string>();
   const find = (x: string): string => {
     const p = parent.get(x) ?? x;
@@ -347,7 +352,7 @@ export const discoverHouseholds = async (): Promise<HouseholdProposal[]> => {
 
   const shared = async (field: 'phoneDigits' | 'email', label: (v: string) => string) => {
     const rows = await Customer.aggregate<{ _id: string; ids: Types.ObjectId[] }>([
-      { $match: { [field]: { $type: 'string', $ne: '' } } },
+      { $match: { ...discoverScope, [field]: { $type: 'string', $ne: '' } } },
       { $group: { _id: `$${field}`, ids: { $push: '$_id' }, n: { $sum: 1 } } },
       { $match: { n: { $gte: 2, $lte: 12 } } },
       { $limit: 200 },
@@ -362,7 +367,7 @@ export const discoverHouseholds = async (): Promise<HouseholdProposal[]> => {
   await shared('email', (v) => `Same email address (${v}).`);
 
   // Policies with several insured persons and no family yet: the printed list is the household.
-  const floaters = await Policy.find({ 'insuredPersons.1': { $exists: true }, $or: [{ familyGroupId: null }, { familyGroupId: { $exists: false } }] })
+  const floaters = await Policy.find({ ...policyScope(), 'insuredPersons.1': { $exists: true }, $or: [{ familyGroupId: null }, { familyGroupId: { $exists: false } }] })
     .select('policyNumber type insurer customerId insuredPersons')
     .sort({ createdAt: -1 })
     .limit(100)
@@ -381,8 +386,8 @@ export const discoverHouseholds = async (): Promise<HouseholdProposal[]> => {
   const allIds = [...parent.keys()].map((id) => new Types.ObjectId(id));
   const [customers, groups, policies] = await Promise.all([
     Customer.find({ _id: { $in: allIds } }).select('name phone email familySuggestionIgnoredKey').lean(),
-    FamilyGroup.find({ 'members.customerId': { $in: allIds } }).select('name members.customerId members.name').lean(),
-    Policy.find({ customerId: { $in: allIds }, $or: [{ familyGroupId: null }, { familyGroupId: { $exists: false } }] }).select('policyNumber type insurer customerId insuredPersons').limit(500).lean(),
+    FamilyGroup.find({ ...familyScope(), 'members.customerId': { $in: allIds } }).select('name members.customerId members.name').lean(),
+    Policy.find({ ...policyScope(), customerId: { $in: allIds }, $or: [{ familyGroupId: null }, { familyGroupId: { $exists: false } }] }).select('policyNumber type insurer customerId insuredPersons').limit(500).lean(),
   ]);
   const byId = new Map(customers.map((c) => [c._id.toString(), c]));
   const groupOf = new Map<string, { id: string; name: string }>();
@@ -436,6 +441,6 @@ export const discoverHouseholds = async (): Promise<HouseholdProposal[]> => {
 export const ignoreHousehold = async (key: string, customerIds: string[]) => {
   const ids = customerIds.filter((id) => Types.ObjectId.isValid(id)).map((id) => new Types.ObjectId(id));
   if (!ids.length) throw ApiError.badRequest('Nothing to ignore.');
-  await tenantModels().Customer.updateMany({ _id: { $in: ids } }, { $set: { familySuggestionIgnoredKey: key } });
+  await tenantModels().Customer.updateMany({ $and: [{ _id: { $in: ids } }, await customerScope()] }, { $set: { familySuggestionIgnoredKey: key } });
   return { ignored: ids.length };
 };

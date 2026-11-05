@@ -31,6 +31,10 @@ const fields = {
 /** FRD 8.2 form fields (all optional). */
 const formFields = {
   insuranceCompanyId: optional(objectId),
+  /** Insurance Type Master code (Personal Accident, ...); worked out from type + details when left out. */
+  insuranceTypeCode: optional(z.string().trim().regex(/^[A-Za-z0-9_-]{2,40}$/)),
+  /** The legal insurer (platform catalogue) confirmed for a new insurance company entry. */
+  catalogInsurerId: optional(objectId),
   companyPlanId: optional(objectId),
   planType: optional(z.enum(PLAN_TYPES)),
   policyTermYears: optional(years),
@@ -128,6 +132,10 @@ const filterFields = {
   customerId: objectId.optional(),
   insuranceCompanyId: objectId.optional(),
   subProduct: z.string().trim().max(60).optional(),
+  /** Insurance Type Master code. */
+  insuranceType: z.string().trim().regex(/^[A-Za-z0-9_-]{2,40}$/).optional(),
+  /** Insurer group (platform catalogue), e.g. every HDFC company. */
+  insurerGroupId: objectId.optional(),
   agentId: z.union([objectId, z.literal('none')]).optional(),
   imd: z.string().trim().max(120).optional(),
   familyGroupId: objectId.optional(),
@@ -140,9 +148,15 @@ const filterFields = {
   fy: z.string().regex(/^\d{4}-\d{2}$/, 'Use e.g. 2025-26').optional(),
 };
 
+/** Policy table columns that can be sorted on the server. */
+export const POLICY_SORT_FIELDS = ['policyNumber', 'insurer', 'premiumPaise', 'sumInsuredPaise', 'issueDate', 'startDate', 'endDate', 'status'] as const;
+
 export const listPoliciesQuerySchema = z.object({
   page: z.coerce.number().int().min(1).default(1),
   limit: z.coerce.number().int().min(1).max(100).default(20),
+  // Column sort for the policy table (optional; default newest first).
+  sortBy: z.enum(POLICY_SORT_FIELDS).optional(),
+  sortDir: z.enum(['asc', 'desc']).default('asc'),
   ...filterFields,
 });
 

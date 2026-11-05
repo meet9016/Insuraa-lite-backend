@@ -294,6 +294,9 @@ export const changePassword = async (userId: Types.ObjectId | string, input: Cha
   if (!(await user.comparePassword(input.currentPassword))) {
     throw ApiError.badRequest('Current password does not match.');
   }
+  if (input.newPassword === input.currentPassword) {
+    throw ApiError.badRequest('Choose a new password that is different from the current one.', 'PASSWORD_UNCHANGED');
+  }
   user.password = input.newPassword;
   user.mustChangePassword = false;
   user.sessionVersion += 1;
