@@ -23,6 +23,7 @@
     "phase3:backfill": "tsx src/scripts/backfillPhase3.ts",
     "tenants:migrate-lifecycle": "tsx src/scripts/migrateLifecycle.ts",
     "tenants:audit-shared": "tsx src/scripts/auditSharedDatabase.ts",
+    "tenants:sync-network": "tsx src/scripts/syncTenantNetwork.ts",
     "dev:mock-atlas": "tsx tests/support/runMockAtlas.ts",
     "test:workflow": "tsx tests/e2e/workflow.e2e.mts"
   },

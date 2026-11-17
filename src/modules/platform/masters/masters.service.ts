@@ -7,7 +7,7 @@
 import { Types } from 'mongoose';
 import { ApiError } from '../../../core/http/apiError.js';
 import * as AuditService from '../audit/audit.service.js';
-import { CatalogInsurer, FORM_TYPES, ICatalogInsurer, InsuranceTypeMaster, InsurerGroup, insurerKeys } from './masters.model.js';
+import { CatalogInsurer, FORM_TYPES, ICatalogInsurer, InsuranceTypeMaster, InsurerGroup, insurerKeys, subTypeFieldFor } from './masters.model.js';
 import { ensureMasters } from './masters.seed.js';
 import { insurerRef } from './masters.match.js';
 
@@ -110,11 +110,24 @@ export const listTypes = async () => {
   return InsuranceTypeMaster.find({}).sort({ sortOrder: 1, name: 1 }).lean();
 };
 type TypeInput = { code: string; name: string; formType: (typeof FORM_TYPES)[number]; description?: string | null; category?: string | null; subTypeField?: string | null; aliases?: string[]; active?: boolean; sortOrder?: number; subTypes?: { code: string; name: string; aliases: string[]; active: boolean }[] };
+const noSubTypesHere = (formType: string) =>
+  ApiError.badRequest(
+    formType === 'Other'
+      ? 'Types on the Other form are recognised by their category, so they have no sub-types.'
+      : `The ${formType} policy form has no sub-type field, so this type can't have sub-types.`,
+    'SUBTYPES_NOT_SUPPORTED'
+  );
+
 export const createType = async (input: TypeInput, actor: Actor) => {
-  if (input.formType === 'Other' && !input.category) throw ApiError.badRequest('A type on the Other form needs a category, which is how its policies are recognised.');
+  // Category only means something on the Other form (it identifies the type's policies).
+  const category = input.formType === 'Other' ? input.category?.trim() || null : null;
+  if (input.formType === 'Other' && !category) throw ApiError.badRequest('A type on the Other form needs a category, which is how its policies are recognised.');
+  // The sub-type field is fixed by the policy form: derived, never taken from the request.
+  const subTypeField = subTypeFieldFor(input.formType, category);
+  if (!subTypeField && input.subTypes?.length) throw noSubTypesHere(input.formType);
   let doc;
   try {
-    doc = await InsuranceTypeMaster.create({ ...input, source: 'superadmin' });
+    doc = await InsuranceTypeMaster.create({ ...input, category, subTypeField, source: 'superadmin' });
   } catch (e) {
     throw duplicateCode(e, 'insurance type');
   }
@@ -130,7 +143,21 @@ export const updateType = async (id: string, input: Partial<TypeInput>, actor: A
     const dropped = doc.subTypes.filter((s) => !kept.has(s.code)).map((s) => s.code);
     if (dropped.length) throw ApiError.badRequest(`Sub-type codes can't be removed (policies may use them): ${dropped.join(', ')}. Deactivate them instead.`, 'SUBTYPE_IN_USE');
   }
-  doc.set(input);
+  const { subTypeField: _ignored, ...changes } = input;
+  if ('category' in changes) {
+    if (doc.formType !== 'Other') changes.category = null;
+    else {
+      changes.category = changes.category?.trim() || null;
+      // A type recognised by its category can't lose it (it would become a second catch-all).
+      if (doc.category && !changes.category) throw ApiError.badRequest('A type on the Other form needs a category, which is how its policies are recognised.');
+    }
+  }
+  const subTypeField = subTypeFieldFor(doc.formType, 'category' in changes ? changes.category : doc.category);
+  if (!subTypeField && changes.subTypes) {
+    const existing = new Set(doc.subTypes.map((s) => s.code));
+    if (changes.subTypes.some((s) => !existing.has(s.code))) throw noSubTypesHere(doc.formType);
+  }
+  doc.set({ ...changes, subTypeField });
   await doc.save();
   await audit(actor, 'type.updated', 'InsuranceType', doc._id, { fields: Object.keys(input) });
   return doc.toJSON();

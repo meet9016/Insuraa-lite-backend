@@ -27,6 +27,24 @@ export type InsurerCategory = (typeof INSURER_CATEGORIES)[number];
 export const FORM_TYPES = ['Health', 'Life', 'Motor', 'Home', 'Travel', 'Commercial', 'Other'] as const;
 export const MASTER_SOURCES = ['system', 'superadmin'] as const;
 
+/**
+ * The policy detail that stores a type's sub-type is fixed by its policy form, so it is derived,
+ * never typed in. Other form: the catch-all type (no category) keeps its sub-type in policy_category;
+ * a type identified BY a category (e.g. Personal Accident) uses policy_category for that, so it has
+ * no sub-type field. Travel, Home and Commercial forms have no sub-type field.
+ */
+const FORM_SUBTYPE_FIELD: Record<(typeof FORM_TYPES)[number], string | null> = {
+  Health: 'health_cover_type',
+  Motor: 'vehicle_category',
+  Life: 'life_plan_category',
+  Home: null,
+  Travel: null,
+  Commercial: null,
+  Other: 'policy_category',
+};
+export const subTypeFieldFor = (formType: (typeof FORM_TYPES)[number], category?: string | null): string | null =>
+  formType === 'Other' && category ? null : FORM_SUBTYPE_FIELD[formType];
+
 export interface IInsurerGroup {
   _id: Types.ObjectId;
   code: string;
