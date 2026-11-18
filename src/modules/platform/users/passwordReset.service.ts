@@ -15,17 +15,18 @@ import * as AuditService from '../audit/audit.service.js';
 import * as SessionService from '../sessions/session.service.js';
 import { User } from './user.model.js';
 import { PasswordReset } from './passwordReset.model.js';
+import { isPlatformAccount } from '../staff/platformRoles.js';
 
 const TTL_MS = 60 * 60 * 1000;
 const hashToken = (token: string) => crypto.createHash('sha256').update(token).digest('hex');
 
 /** Sends a reset link if the account exists and is active. Never reveals which. */
 export const request = async (email: string, requestedBy: 'user' | 'super_admin' = 'user', actorId?: string): Promise<void> => {
-  const user = await User.findOne({ email: email.toLowerCase().trim() }).select('_id email status isSuperAdmin').lean();
+  const user = await User.findOne({ email: email.toLowerCase().trim() }).select('_id email status isSuperAdmin platformRole').lean();
   if (!user || user.status !== 'active') return;
   const token = crypto.randomBytes(32).toString('base64url');
   await PasswordReset.create({ userId: user._id, tokenHash: hashToken(token), expiresAt: new Date(Date.now() + TTL_MS), requestedBy });
-  const base = (user.isSuperAdmin ? env.SUPERADMIN_CLIENT_URL : env.CLIENT_URL).replace(/\/+$/, '');
+  const base = (isPlatformAccount(user) ? env.SUPERADMIN_CLIENT_URL : env.CLIENT_URL).replace(/\/+$/, '');
   await EmailService.send({
     template: 'password_reset',
     to: user.email,

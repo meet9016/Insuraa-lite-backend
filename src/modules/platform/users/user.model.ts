@@ -1,10 +1,12 @@
 /**
  * User model (platform collection): one document per person, shared across tenants.
- * Stores login credentials (bcrypt-hashed), the isSuperAdmin flag, block status, trialUsed
- * and sessionVersion. Roles per tenant live in memberships, not here.
+ * Stores login credentials (bcrypt-hashed), the isSuperAdmin flag, the platform staff role
+ * (Insuraa's own sales team, see staff/platformRoles.ts), block status, trialUsed and
+ * sessionVersion. Roles per tenant live in memberships, not here.
  */
 import { Schema, model, Document, Model } from 'mongoose';
 import bcrypt from 'bcryptjs';
+import { PLATFORM_STAFF_ROLES, PlatformStaffRole } from '../staff/platformRoles.js';
 
 /**
  * One document per human, shared across all tenants.
@@ -16,6 +18,12 @@ export interface IUser extends Document {
   phone?: string;
   password?: string;
   isSuperAdmin: boolean;
+  /**
+   * Set only for Insuraa's own staff (e.g. a sales executive): they sign in to the Super Admin
+   * panel with a platform token but reach only the CRM routes, for their assigned clients.
+   * Staff never belong to a client company. null for everyone else.
+   */
+  platformRole?: PlatformStaffRole | null;
   status: 'active' | 'blocked';
   /** Set once the user has started a free trial, to stop repeat trials. */
   trialUsed: boolean;
@@ -42,6 +50,7 @@ const userSchema = new Schema<IUser>(
     phone: { type: String, trim: true },
     password: { type: String, required: true, minlength: 6, select: false },
     isSuperAdmin: { type: Boolean, default: false },
+    platformRole: { type: String, enum: [...PLATFORM_STAFF_ROLES, null], default: null },
     status: { type: String, enum: ['active', 'blocked'], default: 'active' },
     trialUsed: { type: Boolean, default: false },
     sessionVersion: { type: Number, default: 0 },
@@ -62,6 +71,8 @@ const userSchema = new Schema<IUser>(
 );
 
 userSchema.index({ phone: 1 }, { sparse: true });
+// Staff list (Super Admin → Staff).
+userSchema.index({ platformRole: 1, status: 1 }, { partialFilterExpression: { platformRole: { $type: 'string' } } });
 
 userSchema.pre('save', async function () {
   if (!this.isModified('password') || !this.password) return;

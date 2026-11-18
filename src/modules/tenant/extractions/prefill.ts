@@ -43,7 +43,9 @@
  * Insurance type (matches.insuranceType): the detected type and sub-type in the Insurance Type
  * Master (prefill.insuranceTypeCode).
  * Customers: each suggested customer has a confidence and the differences with the PDF (another
- * mobile or email on file); insured persons who are already customers are listed too.
+ * mobile or email on file); insured persons who are already customers are listed too. The PAN
+ * (customerPan, a full printed PAN only; a masked one is shown, not used) is the strongest match:
+ * the only customer with the same PAN is used automatically, whatever else differs.
  * All of these are suggestions: nothing is linked or assigned until the user saves.
  */
 import { Types } from 'mongoose';
@@ -56,7 +58,7 @@ import { FamilySuggestion, suggestGroups } from '../familyGroups/familyMatch.ser
 import { AgentCandidate, suggestAgents } from '../agents/agent.match.js';
 import { InsurerMatch, TypeMatch, matchInsurer, matchInsuranceType } from '../../platform/masters/masters.match.js';
 import { findCompanyByCatalog } from '../insurers/insurer.lookup.js';
-import { parseEmail, parseMobile, sameName } from '../../../core/validation/contact.js';
+import { parseEmail, parseMobile, parsePan, sameName } from '../../../core/validation/contact.js';
 
 export type FieldStatus = 'FOUND' | 'NOT_FOUND' | 'NOT_APPLICABLE' | 'MASKED' | 'NEEDS_REVIEW';
 export interface FieldInfo {
@@ -73,6 +75,7 @@ const MAP: { form: string; ai: string; kind: 'text' | 'money' | 'number' | 'date
   { form: 'customerMobile', ai: 'customer_mobile', kind: 'text' },
   { form: 'customerEmail', ai: 'customer_email', kind: 'text' },
   { form: 'customerAddress', ai: 'customer_address', kind: 'text' },
+  { form: 'customerPan', ai: 'customer_pan', kind: 'text' },
   { form: 'customerDateOfBirth', ai: 'policyholder_date_of_birth', kind: 'date' },
   { form: 'customerGender', ai: 'policyholder_gender', kind: 'list' },
   { form: 'insurer', ai: 'insurance_company_name', kind: 'text' },
@@ -209,6 +212,13 @@ export const buildPolicyPrefill = async (job: IExtractionJob): Promise<PolicyPre
     prefill.customerMobile = mobile;
     fields.customerMobile = { status: 'MASKED', original: mobile, page: pages.customer_mobile, note: 'Masked in the PDF: saved as printed. Replace it with the full number when you have it.' };
   }
+  // PAN: only a full, valid one is used (upper case); a masked or unreadable one is shown for review.
+  const printedPan = typeof data.customer_pan === 'string' ? data.customer_pan.trim() : '';
+  const pan = parsePan(printedPan);
+  if (printedPan && !pan) {
+    prefill.customerPan = '';
+    fields.customerPan = { status: MASKED.test(printedPan) ? 'MASKED' : 'NEEDS_REVIEW', original: printedPan, page: pages.customer_pan, note: MASKED.test(printedPan) ? 'Masked in the PDF. Enter the full PAN if you know it (optional).' : 'Not a valid PAN as printed. Check it (optional).' };
+  } else if (pan) prefill.customerPan = pan;
   const email = typeof data.customer_email === 'string' ? data.customer_email : '';
   if (email && MASKED.test(email.split('@')[0] ?? '')) {
     prefill.customerEmail = '';
@@ -325,6 +335,7 @@ export const buildPolicyPrefill = async (job: IExtractionJob): Promise<PolicyPre
       reasons.set(d._id.toString(), entry);
     }
   };
+  if (pan) add(await Customer.find({ pan }).select('name email phone').limit(5).lean(), 'same PAN');
   const phone = digits(mobile).slice(-10);
   if (!/[x*]/i.test(mobile) && phone.length === 10) add(await Customer.find({ phone: { $regex: `${phone}$` } }).select('name email phone').limit(5).lean(), 'same mobile');
   if (typeof data.customer_email === 'string' && data.customer_email.includes('@')) add(await Customer.find({ email: data.customer_email.toLowerCase().trim() }).select('name email phone').limit(5).lean(), 'same email');
@@ -341,7 +352,7 @@ export const buildPolicyPrefill = async (job: IExtractionJob): Promise<PolicyPre
     if (printedMobile?.digits && onFile?.digits && printedMobile.digits !== onFile.digits) conflicts.push(`Mobile on file is ${doc.phone}; the PDF shows ${mobile}.`);
     if (printedMobile?.masked && onFile?.digits && printedMobile.last4 && !onFile.digits.endsWith(printedMobile.last4)) conflicts.push(`The PDF's masked mobile (${mobile}) does not end like the number on file.`);
     if (printedEmail?.email && doc.email && printedEmail.email !== doc.email.toLowerCase()) conflicts.push(`Email on file is ${doc.email}; the PDF shows ${printedEmail.email}.`);
-    const confidence = why.includes('same mobile') || why.includes('same email') ? 'High' : conflicts.length ? 'Low' : 'Medium';
+    const confidence = why.includes('same PAN') || why.includes('same mobile') || why.includes('same email') ? 'High' : conflicts.length ? 'Low' : 'Medium';
     return { id: doc._id.toString(), name: doc.name, email: doc.email ?? '', phone: doc.phone, reasons: why, confidence, conflicts };
   });
   // A clear match is used automatically: the only customer with the same full mobile or email, or
@@ -350,7 +361,9 @@ export const buildPolicyPrefill = async (job: IExtractionJob): Promise<PolicyPre
   const strong = customers.filter(
     (c) => c.reasons.includes('same mobile') || c.reasons.includes('same email') || (c.reasons.includes('same name') && shownDigits.length >= 2 && digits(c.phone).endsWith(shownDigits))
   );
-  const autoCustomerId = strong.length === 1 ? strong[0].id : null;
+  // The same PAN is decisive on its own (one person, one PAN).
+  const byPan = customers.filter((c) => c.reasons.includes('same PAN'));
+  const autoCustomerId = byPan.length === 1 ? byPan[0].id : byPan.length > 1 ? null : strong.length === 1 ? strong[0].id : null;
   if (customers.length) fields.customerName = { ...fields.customerName, note: `${customers.length} existing customer(s) may be this person. Select one, or create a new customer.` };
 
   // Insurance company and plan: the company's own list, compared by name (insurerKey / planKey,

@@ -4,12 +4,11 @@
  * Used by tenant.routes.ts through validate(); the inferred types are used by tenant.service.ts.
  */
 import { z } from 'zod';
-import { objectId, paginationQuery } from '../../../core/validation/common.js';
-import { LIFECYCLE_STATES } from './tenantLifecycle.js';
+import { objectId } from '../../../core/validation/common.js';
+import { clientListFilters } from '../crm/crm.validation.js';
 
-export const listTenantsQuery = paginationQuery.extend({
-  state: z.enum(LIFECYCLE_STATES).optional(),
-});
+/** Search, lifecycle state and the CRM filters / sorts (crm.validation.ts clientListFilters). */
+export const listTenantsQuery = clientListFilters;
 
 export const createTenantSchema = z.object({
   companyName: z.string().min(2).max(150),

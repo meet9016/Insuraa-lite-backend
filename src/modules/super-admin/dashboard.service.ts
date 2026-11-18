@@ -23,7 +23,7 @@ export const getDashboard = async () => {
       .limit(20)
       .lean(),
     Tenant.countDocuments({ 'lifecycle.convertedAt': { $gte: new Date(now.getTime() - 30 * DAY_MS) } }),
-    User.countDocuments({ isSuperAdmin: false }),
+    User.countDocuments({ isSuperAdmin: false, platformRole: null }),
     Tenant.aggregate<{ _id: null; total: number }>([{ $group: { _id: null, total: { $sum: '$usage.customers' } } }]),
     Subscription.find({ status: 'active' }).select('planSnapshot.priceInPaise planSnapshot.interval').lean(),
     Tenant.aggregate<{ _id: string | null; count: number }>([{ $group: { _id: '$infra.status', count: { $sum: 1 } } }]),

@@ -11,7 +11,7 @@
     "make": "tsx src/scripts/generateModule.ts",
     "test:unit": "tsx --test tests/unit/*.test.ts",
     "test:integration": "tsx --test tests/integration/*.test.ts",
-    "test:e2e": "node tests/e2e/multiTenant.e2e.mjs && node tests/e2e/agents.e2e.mjs && node tests/e2e/subAgents.e2e.mjs && node tests/e2e/phase3.e2e.mjs",
+    "test:e2e": "node tests/e2e/multiTenant.e2e.mjs && node tests/e2e/agents.e2e.mjs && node tests/e2e/subAgents.e2e.mjs && node tests/e2e/phase3.e2e.mjs && node tests/e2e/salesCrm.e2e.mjs",
     "test:phase3": "node tests/e2e/phase3.e2e.mjs",
     "test:sub-agents": "node tests/e2e/subAgents.e2e.mjs",
     "test:agents": "node tests/e2e/agents.e2e.mjs",
@@ -25,7 +25,10 @@
     "tenants:audit-shared": "tsx src/scripts/auditSharedDatabase.ts",
     "tenants:sync-network": "tsx src/scripts/syncTenantNetwork.ts",
     "dev:mock-atlas": "tsx tests/support/runMockAtlas.ts",
-    "test:workflow": "tsx tests/e2e/workflow.e2e.mts"
+    "test:workflow": "tsx tests/e2e/workflow.e2e.mts",
+    "credits:apply-plans": "tsx src/scripts/applyPlanCredits.ts",
+    "crm:backfill-activity": "tsx src/scripts/backfillActivity.ts",
+    "test:crm": "node tests/e2e/salesCrm.e2e.mjs"
   },
   "repository": {
     "type": "git",

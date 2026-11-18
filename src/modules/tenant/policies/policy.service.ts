@@ -14,7 +14,10 @@
  *   creation is refused at 0 (POLICY_QUOTA_EXCEEDED) and deleting a policy gives nothing back.
  * - Agents see and touch only the policies assigned to them or their sub-agents (policyAccess.ts): every read, update,
  *   status change, export and the dashboard summary add that scope. The agent is set only through
- *   assignAgent() (an active agent of THIS company; recorded in the history and the audit log).
+ *   assignAgent() (an active agent of THIS company; recorded in the history and the audit log),
+ *   except that a policy an agent saves from their own PDF upload is assigned to them.
+ * - Agents add policies ONLY from a PDF they uploaded (extractionJobId; each upload used one of
+ *   their policy credits), for a customer they can see; never by hand.
  */
 import crypto from 'node:crypto';
 import { Types } from 'mongoose';
@@ -32,7 +35,8 @@ import { ensureCompany, ensurePlan } from '../insurers/insurer.lookup.js';
 import { CatalogInsurer } from '../../platform/masters/masters.model.js';
 import { ensurePolicyTypeCodes, resolveTypeCode } from './policyTypes.js';
 import { PolicyFilters } from './policy.validation.js';
-import { assertObjectId, policyScope } from './policyAccess.js';
+import { assertObjectId, currentAgentId, policyScope } from './policyAccess.js';
+import { assertCustomerAccess } from '../customers/customerAccess.js';
 import { agentRefs, findAgentEntry } from '../agents/agent.directory.js';
 import * as AuditService from '../../platform/audit/audit.service.js';
 
@@ -149,6 +153,15 @@ const assertCanActivate = (p: Pick<IPolicy, 'endDate' | 'insurer' | 'sumInsuredP
 export const create = async (input: CreatePolicyInput, userId: Types.ObjectId) => {
   const { Policy, Customer } = tenantModels();
   if (!(await Customer.exists({ _id: new Types.ObjectId(input.customerId) }))) throw ApiError.badRequest('Customer not found in this organization.', 'CUSTOMER_NOT_FOUND');
+  const agentId = currentAgentId();
+  if (agentId) {
+    if (!input.extractionJobId) throw ApiError.forbidden('Agents add policies by uploading the policy PDF.', 'AGENT_UPLOAD_ONLY');
+    try {
+      await assertCustomerAccess(input.customerId);
+    } catch {
+      throw ApiError.badRequest('Customer not found in this organization.', 'CUSTOMER_NOT_FOUND');
+    }
+  }
   const startDate = new Date(input.startDate);
   const endDate = new Date(input.endDate);
   checkDates(startDate, endDate);
@@ -157,7 +170,7 @@ export const create = async (input: CreatePolicyInput, userId: Types.ObjectId) =
   const fields = { ...formValues(rest as Record<string, unknown>, rest.type), ...insurer };
   (fields as Record<string, unknown>).insuranceTypeCode = await resolveTypeCode(rest.type, (fields as { details?: Record<string, unknown> }).details, insuranceTypeCode);
   if (!fields.insurer) throw ApiError.badRequest('Choose or enter the insurance company.', 'INSURER_REQUIRED');
-  const draft = { ...fields, startDate, endDate, customerId: new Types.ObjectId(input.customerId) } as unknown as Record<string, unknown> & Pick<IPolicy, 'endDate' | 'insurer' | 'sumInsuredPaise' | 'premiumPaise'>;
+  const draft = { ...fields, startDate, endDate, customerId: new Types.ObjectId(input.customerId), ...(agentId ? { agentId } : {}) } as unknown as Record<string, unknown> & Pick<IPolicy, 'endDate' | 'insurer' | 'sumInsuredPaise' | 'premiumPaise'>;
   // "Activate" on a policy that has already ended (e.g. an older policy uploaded for the record)
   // records it as Expired; everything else needed for Active is still required.
   const ended = draft.endDate.getTime() < startOfToday().getTime();

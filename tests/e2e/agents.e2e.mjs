@@ -100,7 +100,7 @@ try {
   const agent2 = a2Login.json.data.tokens.accessToken;
   const agent2Id = a2Login.json.data.user._id ?? a2Login.json.data.user.id;
   const ap = pick.json.data.permissions;
-  check('agent permissions: own policies, customers, follow-ups, commissions; nothing company-wide', ap.includes('policies.read') && ap.includes('customers.read') && !ap.includes('customers.delete') && !ap.includes('policies.create') && !ap.includes('policies.assign') && !ap.includes('claims.read'), JSON.stringify(ap));
+  check('agent permissions: own policies, customers, follow-ups, commissions; nothing company-wide', ap.includes('policies.read') && ap.includes('customers.read') && !ap.includes('customers.delete') && ap.includes('policies.create') && !ap.includes('policies.assign') && !ap.includes('claims.read'), JSON.stringify(ap));
 
   // ---- three policies in Company One ----
   const customer = await call('POST', '/v1/app/customers', { token: owner1, body: { name: 'Ravi Kumar', phone: '9876500011' } });

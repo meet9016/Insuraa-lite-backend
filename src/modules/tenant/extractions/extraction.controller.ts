@@ -12,6 +12,7 @@ import { ApiError } from '../../../core/http/apiError.js';
 import * as ExtractionService from '../../platform/extractions/extraction.service.js';
 import { toPublicJob } from '../../platform/extractions/extraction.service.js';
 import { buildPolicyPrefill } from './prefill.js';
+import { AutoSaveBody, saveFromExtraction } from './autoSetup.service.js';
 
 const IDEMPOTENCY = /^[A-Za-z0-9_-]{8,100}$/;
 
@@ -22,7 +23,7 @@ export const precheck = async (req: Request, _res: Response, next: NextFunction)
   try {
     ExtractionService.assertAvailable();
     if (!IDEMPOTENCY.test(req.get('idempotency-key') ?? '')) throw ApiError.badRequest('Missing or invalid Idempotency-Key header.', 'IDEMPOTENCY_KEY_REQUIRED');
-    await ExtractionService.assertHasCredit(ids(req).tenantId);
+    await ExtractionService.assertHasCredit(ids(req).tenantId, req.membership!);
     next();
   } catch (error) {
     next(error);
@@ -30,7 +31,7 @@ export const precheck = async (req: Request, _res: Response, next: NextFunction)
 };
 
 export const config = async (req: Request, res: Response): Promise<void> => {
-  ApiResponse.success(res, 'Extraction settings', await ExtractionService.config(ids(req).tenantId));
+  ApiResponse.success(res, 'Extraction settings', await ExtractionService.config(ids(req).tenantId, req.membership!));
 };
 
 export const submit = async (req: Request, res: Response): Promise<void> => {
@@ -41,6 +42,7 @@ export const submit = async (req: Request, res: Response): Promise<void> => {
     const { job, created } = await ExtractionService.submit({
       tenantId,
       userId,
+      membership: req.membership!,
       idempotencyKey: req.get('idempotency-key')!,
       upload: { path: file.path, originalname: file.originalname, size: file.size },
     });
@@ -78,4 +80,12 @@ export const document = async (req: Request, res: Response): Promise<void> => {
 export const cancel = async (req: Request, res: Response): Promise<void> => {
   const { tenantId, userId } = ids(req);
   ApiResponse.success(res, 'Cancellation requested', toPublicJob(await ExtractionService.cancel(String(req.params.id), tenantId, userId)));
+};
+
+/** Zero-touch save: the customer, the policy, the family tree and the agent from this reading. */
+export const save = async (req: Request, res: Response): Promise<void> => {
+  const { userId } = ids(req);
+  const result = await saveFromExtraction(String(req.params.id), req.body as AutoSaveBody, userId);
+  if (result.alreadySaved) ApiResponse.success(res, 'A policy was already saved from this PDF.', result);
+  else ApiResponse.created(res, 'Policy saved', result);
 };

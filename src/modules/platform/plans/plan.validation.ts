@@ -6,9 +6,10 @@
  */
 import { z } from 'zod';
 
+/** Plans limit users and policy credits per billing period (null = unlimited); not customers. */
 const limitsSchema = z.object({
   maxUsers: z.number().int().min(1).nullable(),
-  maxCustomers: z.number().int().min(1).nullable(),
+  policyCredits: z.number().int().min(1).max(10_000_000).nullable().default(null),
 });
 
 export const createPlanSchema = z.object({
@@ -27,6 +28,8 @@ export const updatePlanSchema = createPlanSchema
   .omit({ code: true, priceInPaise: true, interval: true })
   .partial()
   .extend({ isActive: z.boolean().optional() });
+
+export const applyCreditsSchema = z.object({ apply: z.boolean().default(false) }).strict();
 
 export type CreatePlanBody = z.infer<typeof createPlanSchema>;
 export type UpdatePlanBody = z.infer<typeof updatePlanSchema>;

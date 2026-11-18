@@ -20,6 +20,9 @@
  *    clients keep working; a missing value is never treated as READY.
  * 6. Runs the request with { tenantId, userId, models, permissions } in context, plus agentId for
  *    an agent (their policy scope, policies/policyAccess.ts).
+ * 7. Usage tracking: a request of a company that may use Insuraa counts as that user's (and the
+ *    company's) latest activity (tenantActivity.service.ts, throttled, never awaited), except
+ *    background polling (isBackgroundRequest) and the /me check (allowNotReady).
  * requireRole(min) and requirePermission(p) check the CURRENT membership only.
  */
 import { Request, Response, NextFunction, RequestHandler } from 'express';
@@ -34,6 +37,7 @@ import { Membership, agentIdOf } from '../../modules/platform/memberships/member
 import { hasRoleAtLeast, TenantRoleType } from '../../modules/platform/memberships/roles.js';
 import { effectivePermissions, Permission } from '../../modules/platform/memberships/permissions.js';
 import * as AuditService from '../../modules/platform/audit/audit.service.js';
+import * as TenantActivityService from '../../modules/platform/tenants/tenantActivity.service.js';
 import { authenticate, AuthenticateOptions } from './authenticate.middleware.js';
 import { tenantConnections } from '../db/tenantConnections.js';
 import { legacyModels, TenantModels } from '../db/tenantModels.js';
@@ -75,6 +79,17 @@ export const resolveModels = async (tenant: ITenant): Promise<TenantModels> => {
   }
 };
 
+/**
+ * Requests the app sends on its own while the user waits, which say nothing new about usage:
+ * the AI extraction status poll (GET /app/policy-extractions/:id, every few seconds while a PDF is read).
+ */
+const BACKGROUND_GETS = [/\/v1\/app\/policy-extractions\/[^/]+\/?$/];
+export const isBackgroundRequest = (req: Request): boolean => {
+  if (req.method !== 'GET' && req.method !== 'HEAD') return false;
+  const path = req.originalUrl.split('?')[0];
+  return BACKGROUND_GETS.some((rx) => rx.test(path));
+};
+
 const checkTabBinding = (req: Request, tid: string) => {
   const header = req.get(TENANT_HEADER);
   if (header === undefined || header === '') {
@@ -108,6 +123,7 @@ const loadTenant = (options: TenantContextOptions): RequestHandler => {
       req.tenant = tenant;
       req.membership = membership;
       req.permissions = permissions;
+      if (models && !options.allowNotReady && !isBackgroundRequest(req)) void TenantActivityService.touch(tenant._id, membership._id);
 
       const userId = new Types.ObjectId(sub);
       if (membership.role !== 'agent') {

@@ -14,6 +14,8 @@
  * Mobile: `phone` is kept as entered or printed, also when a PDF masks it ("XXXXXX9901").
  * phoneDigits (full 10-digit number, null when masked), phoneLast4 and phoneMasked are derived
  * from it on every save (and by customer.service on updates) for matching customers and families.
+ * pan: the customer's PAN (upper case, validated), read from a policy PDF or entered; the strongest
+ * signal for "same person" when policies are uploaded (autoSetup.service.ts).
  * familySuggestionIgnoredKey: the household suggestion this customer was in when someone chose
  * "Ignore" (familyMatch.service.ts); the suggestion comes back only if the household changes.
  */
@@ -26,6 +28,7 @@ export interface ICustomer {
   tenantId: Types.ObjectId;
   name: string;
   email?: string;
+  pan?: string | null;
   phone: string;
   phoneDigits?: string | null;
   phoneLast4?: string | null;
@@ -57,6 +60,7 @@ export const customerSchema = new Schema<ICustomer>(
       lowercase: true,
       match: [/^\S+@\S+\.\S+$/, 'Please provide a valid email address'],
     },
+    pan: { type: String, trim: true, uppercase: true, match: [/^[A-Z]{5}[0-9]{4}[A-Z]$/, 'Enter a valid PAN (e.g. ABCDE1234F)'], default: null },
     phone: { type: String, required: [true, 'Customer phone number is required'], trim: true },
     phoneDigits: { type: String, default: null },
     phoneLast4: { type: String, default: null },
@@ -93,6 +97,8 @@ customerSchema.index({ tenantId: 1, phone: 1 });
 // Matching customers and households by mobile number.
 customerSchema.index({ tenantId: 1, phoneDigits: 1 });
 customerSchema.index({ tenantId: 1, phoneLast4: 1 });
+// Finding a customer by PAN (policy uploads).
+customerSchema.index({ tenantId: 1, pan: 1 }, { partialFilterExpression: { pan: { $type: 'string' } } });
 // An agent's own customers.
 customerSchema.index({ tenantId: 1, ownerAgentId: 1 }, { partialFilterExpression: { ownerAgentId: { $type: 'objectId' } } });
 

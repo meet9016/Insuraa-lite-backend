@@ -4,15 +4,16 @@
  * /v1/auth (client auth + invitations + password reset), /v1/app/* (tenant token +
  * tenantContext: tab binding, membership, lifecycle access check, READY gate; this includes
  * billing, so a company whose trial ended or that is suspended is refused everywhere, billing too),
- * /v1/platform/auth and /v1/platform/* (super admin only: clients, plans, users, provisioning,
- * Atlas organizations).
+ * /v1/platform/auth (super admins and Insuraa staff), /v1/platform/crm (super admins and staff;
+ * staff limited to their assigned clients by CrmService) and /v1/platform/* (super admin only:
+ * clients, plans, users, provisioning, Atlas organizations, staff management, sales overview).
  * /dev/outbox (emails) and /dev/sms (SMS codes) exist only outside production, with the outbox
  * transports (local preview of what would be sent).
  */
 import { Router, Request, Response } from 'express';
 import { env } from '../config/env.js';
 import { ApiResponse } from '../core/http/apiResponse.js';
-import { requirePlatform } from '../core/middlewares/authenticate.middleware.js';
+import { requirePlatform, requirePlatformTeam } from '../core/middlewares/authenticate.middleware.js';
 import { tenantContext } from '../core/middlewares/tenantContext.middleware.js';
 import { authRoutes, platformAuthRoutes } from '../modules/auth/auth.routes.js';
 import { customerRoutes } from '../modules/tenant/customers/customer.routes.js';
@@ -22,6 +23,8 @@ import { policyRoutes } from '../modules/tenant/policies/policy.routes.js';
 import { claimRoutes } from '../modules/tenant/claims/claim.routes.js';
 import { tenantBillingRoutes } from '../modules/tenant/billing/billing.routes.js';
 import { extractionRoutes } from '../modules/tenant/extractions/extraction.routes.js';
+import { creditRoutes } from '../modules/tenant/credits/credits.routes.js';
+import { reportRoutes } from '../modules/tenant/reports/reports.routes.js';
 import { insurerRoutes } from '../modules/tenant/insurers/insurer.routes.js';
 import { insuranceTypeRoutes } from '../modules/tenant/insurers/insuranceType.routes.js';
 import { agentRoutes } from '../modules/tenant/agents/agent.routes.js';
@@ -29,6 +32,7 @@ import { followUpRoutes } from '../modules/tenant/followups/followUp.routes.js';
 import { familyGroupRoutes } from '../modules/tenant/familyGroups/familyGroup.routes.js';
 import { commissionRoutes } from '../modules/tenant/commissions/commission.routes.js';
 import { superAdminRoutes } from '../modules/super-admin/superAdmin.routes.js';
+import { crmRoutes } from '../modules/platform/crm/crm.routes.js';
 import { portalRoutes } from '../modules/tenant/portal/portal.routes.js';
 import { outbox } from '../modules/platform/email/email.service.js';
 import { smsOutbox } from '../modules/platform/integrations/sms.service.js';
@@ -63,6 +67,10 @@ app.use('/staff', staffRoutes);
 app.use('/team', teamRoutes);
 // AI policy extraction (upload one PDF, read its first 12 pages; nothing is saved as a policy).
 app.use('/policy-extractions', extractionRoutes);
+// Policy credits: the company's pool and its agents' allocations (one credit per PDF read).
+app.use('/policy-credits', creditRoutes);
+// Reports hub: registers and analytics, viewable and downloadable as CSV.
+app.use('/reports', reportRoutes);
 // The company's own insurance companies and plans (policy form selects).
 app.use('/insurers', insurerRoutes);
 app.use('/insurance-types', insuranceTypeRoutes);
@@ -75,6 +83,8 @@ router.use('/v1/app', app);
 
 // ---- Super admin: platform token required ----
 router.use('/v1/platform/auth', platformAuthRoutes);
+// Mounted before the super-admin-only router: staff reach ONLY these platform routes.
+router.use('/v1/platform/crm', ...requirePlatformTeam, crmRoutes);
 router.use('/v1/platform', ...requirePlatform, superAdminRoutes);
 
 // ---- Development only: read emails that the outbox transport "sent" ----

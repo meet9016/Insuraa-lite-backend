@@ -116,9 +116,11 @@ try {
   // ---- what agents may not do ----
   const fd = new FormData();
   fd.append('file', new Blob([Buffer.from('%PDF-1.4\n%%EOF')], { type: 'application/pdf' }), 'x.pdf');
-  check('agent cannot upload a policy PDF (403)', (await call('POST', '/v1/app/policy-extractions', { token: subTok, body: fd, headers: { 'Idempotency-Key': 'agent-upload-0001' } })).status === 403);
-  check('agent cannot open the upload settings (403)', (await call('GET', '/v1/app/policy-extractions/config', { token: mainTok })).status === 403);
-  check('agent cannot create a policy (403)', (await call('POST', '/v1/app/policies', { token: mainTok, body: { policyNumber: 'AG-X', customerId: customer.json.data._id, type: 'Health', insurer: 'X', sumInsuredPaise: 1, premiumPaise: 1, startDate: inFuture(1), endDate: inFuture(300) } })).status === 403);
+  // Policy credits phase: agents may upload, but only with credits their company allocated (none yet).
+  const noCredit = await call('POST', '/v1/app/policy-extractions', { token: subTok, body: fd, headers: { 'Idempotency-Key': 'agent-upload-0001' } });
+  check('agent without allocated credits cannot upload a policy PDF', [403, 503].includes(noCredit.status), JSON.stringify(noCredit.json));
+  check('agent sees their own (empty) credits in the upload settings', (await call('GET', '/v1/app/policy-extractions/config', { token: mainTok })).json.data?.credits?.scope === 'agent');
+  check('agent cannot create a policy by hand (403)', (await call('POST', '/v1/app/policies', { token: mainTok, body: { policyNumber: 'AG-X', customerId: customer.json.data._id, type: 'Health', insurer: 'X', sumInsuredPaise: 1, premiumPaise: 1, startDate: inFuture(1), endDate: inFuture(300) } })).status === 403);
   check('agent cannot create sub-agents (403)', (await call('POST', '/v1/app/agents', { token: mainTok, body: { firstName: 'X' } })).status === 403);
   check('agent cannot reassign policies (403)', (await call('POST', `/v1/app/policies/${p2}/agent`, { token: mainTok, body: { agentId: mainId } })).status === 403);
   check('agent cannot open billing (403)', (await call('GET', '/v1/app/billing', { token: subTok })).status === 403);

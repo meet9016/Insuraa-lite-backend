@@ -4,7 +4,7 @@
  * The tenant's currentSubscriptionId points at the live one.
  */
 import { Schema, model, Types, Model } from 'mongoose';
-import { TenantLimits } from '../tenants/tenant.model.js';
+import { PlanLimits } from '../plans/plan.model.js';
 
 export const SUBSCRIPTION_STATUSES = ['active', 'past_due', 'cancelled', 'expired'] as const;
 export type SubscriptionStatus = (typeof SUBSCRIPTION_STATUSES)[number];
@@ -21,10 +21,12 @@ export interface ISubscription {
     priceInPaise: number;
     currency: string;
     interval: 'month' | 'year';
-    limits: TenantLimits;
+    limits: PlanLimits;
     features: string[];
   };
   status: SubscriptionStatus;
+  /** Policy credits granted with this purchase (plan credits x periods paid; null = unlimited). */
+  policyCredits?: number | null;
   currentPeriodStart: Date;
   currentPeriodEnd: Date;
   cancelAtPeriodEnd: boolean;
@@ -46,10 +48,11 @@ const subscriptionSchema = new Schema<ISubscription>(
       priceInPaise: Number,
       currency: String,
       interval: { type: String, enum: ['month', 'year'] },
-      limits: { maxUsers: Number, maxCustomers: Number },
+      limits: { maxUsers: Number, policyCredits: Number },
       features: [String],
     },
     status: { type: String, enum: SUBSCRIPTION_STATUSES, default: 'active' },
+    policyCredits: { type: Number, default: null },
     currentPeriodStart: { type: Date, required: true },
     currentPeriodEnd: { type: Date, required: true },
     cancelAtPeriodEnd: { type: Boolean, default: false },

@@ -44,6 +44,7 @@ export const create = async (input: CreateCustomerInput, userId: Types.ObjectId)
   const { Customer } = tenantModels();
   const email = input.email ? input.email.toLowerCase() : undefined;
   if (email && (await Customer.exists({ email }))) throw ApiError.conflict('Customer with this email already exists.');
+  if (input.pan && (await Customer.exists({ pan: input.pan }))) throw ApiError.conflict('Another customer already has this PAN.', 'DUPLICATE_PAN');
 
   const tenantId = getTenantId()!;
   await TenantService.consumeQuota(tenantId, 'customers');
@@ -112,6 +113,7 @@ export const update = async (id: string, input: UpdateCustomerInput, actorId?: T
     }
   }
   if (input.dateOfBirth) update.dateOfBirth = new Date(input.dateOfBirth);
+  if (input.pan && (await Customer.exists({ pan: input.pan, _id: { $ne: new Types.ObjectId(id) } }))) throw ApiError.conflict('Another customer already has this PAN.', 'DUPLICATE_PAN');
   if (input.phone !== undefined) {
     // A masked number (e.g. from a policy PDF) never replaces a full one already on record.
     const incoming = parseMobile(input.phone);

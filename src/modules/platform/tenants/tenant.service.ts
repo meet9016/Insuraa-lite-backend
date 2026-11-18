@@ -25,13 +25,14 @@ import { Membership } from '../memberships/membership.model.js';
 import { TenantRole } from '../memberships/roles.js';
 import { Tenant, ITenant, UsageKey, LIMIT_FOR } from './tenant.model.js';
 import * as BillingService from '../billing/billing.service.js';
-import { escapeRegex } from '../../../core/validation/common.js';
 import { ListTenantsQuery, AssignPlanBody } from './tenant.validation.js';
 import { TenantInfraStatus } from '../atlas/atlasRegistry.shared.js';
 import { LifecycleState, effectiveState, trialDaysLeft } from './tenantLifecycle.js';
 import { lifecycleOf, runningTrialState, trialEnd, trialEntitlements } from './tenantLifecycle.service.js';
 import * as AuditService from '../audit/audit.service.js';
 import * as WorkerHealth from '../workers/workerHealth.js';
+import { isPlatformAccount } from '../staff/platformRoles.js';
+import { clientFilter, loadClientExtras, pageOfClientIds } from '../crm/clientQuery.js';
 
 export interface CreateTenantInput {
   tenantName: string;
@@ -114,7 +115,7 @@ export const createTenantWithOwner = async (input: CreateTenantInput): Promise<C
 
     if (!owner) {
       [owner] = await User.create([{ name: input.owner.name, email, phone: input.owner.phone, password: input.owner.password }], { session });
-    } else if (owner.isSuperAdmin) {
+    } else if (isPlatformAccount(owner)) {
       throw ApiError.badRequest('A super admin account cannot own a client.');
     }
 
@@ -162,6 +163,13 @@ export const createTenantShell = async (input: { companyName: string; phone?: st
   return tenant.toObject() as ITenant;
 };
 
+/** Policy credits reserved for agents, and what is left for the company (see policyCredits.service.ts). */
+const creditSplit = (a?: { assigned: number | null; used: number; allocated?: number; agentUsed?: number }) => {
+  const allocated = a?.allocated ?? 0;
+  const reserved = Math.max(0, allocated - (a?.agentUsed ?? 0));
+  return { allocated, unallocated: !a ? 0 : a.assigned === null ? null : Math.max(0, a.assigned - a.used - reserved) };
+};
+
 /** Safe shape for the frontend. Infrastructure details are reduced to the workspace state. */
 export const toPublic = (tenant: ITenant) => {
   const lc = lifecycleOf(tenant);
@@ -179,7 +187,7 @@ export const toPublic = (tenant: ITenant) => {
     currentPlanId: tenant.currentPlanId ?? null,
     limits: tenant.limits,
     usage: tenant.usage,
-    entitlements: { source: e?.source ?? 'none', policies: allowance(e?.policies), aiCredits: allowance(e?.aiCredits) },
+    entitlements: { source: e?.source ?? 'none', policies: allowance(e?.policies), aiCredits: { ...allowance(e?.aiCredits), ...creditSplit(e?.aiCredits) } },
     settings: tenant.settings,
     workspaceStatus: tenant.infra?.status ?? 'LEGACY_SHARED',
   };
@@ -218,28 +226,29 @@ const findOrFail = async (id: string) => {
   return tenant;
 };
 
+/**
+ * Super Admin Clients list: the CRM filters and sorts (crm/clientQuery.ts: assigned staff, account,
+ * billing, activity, follow-ups, search incl. owner email) plus, per client, the assigned staff
+ * member, the current subscription, usage activity and CRM summaries.
+ */
 export const list = async (q: ListTenantsQuery) => {
-  const filter: Record<string, unknown> = {};
-  if (q.state) filter['lifecycle.state'] = q.state;
-  if (q.search) {
-    const rx = new RegExp(escapeRegex(q.search.trim()), 'i');
-    filter.$or = [{ name: rx }, { slug: rx }];
-  }
-  const [tenants, total] = await Promise.all([
-    Tenant.find(filter)
-      .populate('ownerUserId', 'name email phone')
-      .populate('currentPlanId', 'name code')
-      .sort({ createdAt: -1 })
-      .skip((q.page - 1) * q.limit)
-      .limit(q.limit)
-      .lean(),
-    Tenant.countDocuments(filter),
-  ]);
+  const { ids, total, totalPages } = await pageOfClientIds(await clientFilter(q), q);
+  const docs = await Tenant.find({ _id: { $in: ids } })
+    .populate('ownerUserId', 'name email phone')
+    .populate('currentPlanId', 'name code')
+    .lean();
+  const byId = new Map(docs.map((d) => [d._id.toString(), d]));
+  const tenants = ids.map((id) => byId.get(id.toString())).filter((t): t is NonNullable<typeof t> => !!t);
+  const extras = await loadClientExtras(tenants);
   return {
     tenants: tenants.map((t) => {
       const pub = toPublic(t as ITenant);
       return {
         ...t,
+        assignedStaff: extras.staffOf(t),
+        subscription: extras.subscriptionOf(t),
+        activity: { lastLoginAt: t.activity?.lastLoginAt ?? null, lastActiveAt: t.activity?.lastActiveAt ?? null },
+        crm: { assignedAt: t.crm?.assignedAt ?? null, lastInteractionAt: t.crm?.lastInteractionAt ?? null, nextFollowUpAt: t.crm?.nextFollowUpAt ?? null },
         lifecycleState: pub.lifecycleState,
         trialStartedAt: pub.trialStartedAt,
         trialEndsAt: pub.trialEndsAt,
@@ -252,7 +261,7 @@ export const list = async (q: ListTenantsQuery) => {
     total,
     page: q.page,
     limit: q.limit,
-    totalPages: Math.ceil(total / q.limit),
+    totalPages,
   };
 };
 
@@ -274,12 +283,13 @@ export const detail = async (id: string) => {
   const plain = tenant.toObject() as ITenant;
   const lc = lifecycleOf(plain);
   const pub = toPublic(plain);
-  const [owner, members, billing, customersDuringTrial, worker] = await Promise.all([
+  const [owner, members, billing, customersDuringTrial, worker, extras] = await Promise.all([
     tenant.populate('ownerUserId', 'name email phone lastLoginAt').then((t) => t.ownerUserId),
     Membership.find({ tenantId: tenant._id }).populate('userId', 'name email lastLoginAt').lean(),
     BillingService.listForTenant(tenant._id),
     countCustomersDuringTrial(plain, lc.convertedAt ?? new Date()),
     WorkerHealth.liveProvisioningWorker(),
+    loadClientExtras([plain]),
   ]);
   return {
     tenant: { ...plain, lifecycleState: pub.lifecycleState, entitlements: pub.entitlements },
@@ -300,6 +310,8 @@ export const detail = async (id: string) => {
       history: [...(lc.history ?? [])].reverse().slice(0, 50),
     },
     trialSummary: { customersCreatedDuringTrial: customersDuringTrial },
+    activity: { lastLoginAt: plain.activity?.lastLoginAt ?? null, lastActiveAt: plain.activity?.lastActiveAt ?? null },
+    crm: { assignedStaff: extras.staffOf(plain), assignedAt: plain.crm?.assignedAt ?? null, lastInteractionAt: plain.crm?.lastInteractionAt ?? null, nextFollowUpAt: plain.crm?.nextFollowUpAt ?? null },
     ...billing,
   };
 };

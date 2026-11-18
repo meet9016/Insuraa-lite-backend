@@ -19,6 +19,8 @@ import * as PlanService from '../plans/plan.service.js';
 import { statesAllowedInto } from '../tenants/tenantLifecycle.js';
 import * as TenantLifecycleService from '../tenants/tenantLifecycle.service.js';
 import { lifecycleOf } from '../tenants/tenantLifecycle.service.js';
+import * as PolicyCredits from '../extractions/policyCredits.service.js';
+import * as AuditService from '../audit/audit.service.js';
 
 const addInterval = (from: Date, interval: 'month' | 'year', count = 1): Date => {
   const d = new Date(from);
@@ -51,8 +53,10 @@ export interface ActivatePlanInput {
  * trial, an expired trial in retention, or a suspension), plan and limits change, nothing is
  * created or copied. Refused while the workspace is being prepared or deleted.
  *
- * Policy allowance: until the pricing phase defines purchased policy credits, a paid plan has no
- * policy limit (assigned null = unlimited); policies already used are kept on record.
+ * Policy credits: the plan's credits for one period x the periods paid (null on the plan =
+ * unlimited) become the company's pool for this subscription, used from 0 (a new credit year);
+ * agents keep their allocations when they fit (PolicyCredits.startPeriod). Plans don't limit
+ * customers any more (limits.maxCustomers = null). The policy count allowance stays unlimited.
  */
 export const activatePlan = async (input: ActivatePlanInput): Promise<ISubscription> => {
   return withTransaction(async (session) => {
@@ -76,6 +80,9 @@ export const activatePlan = async (input: ActivatePlanInput): Promise<ISubscript
     }
 
     const now = new Date();
+    const periods = input.periods ?? 1;
+    const credits = plan.limits?.policyCredits ?? null;
+    const policyCredits = credits === null ? null : credits * periods;
     await Subscription.updateMany(
       { tenantId: tenant._id, status: { $in: ['active', 'past_due'] } },
       { $set: { status: 'cancelled', cancelledAt: now } },
@@ -97,8 +104,9 @@ export const activatePlan = async (input: ActivatePlanInput): Promise<ISubscript
             features: plan.features,
           },
           status: 'active',
+          policyCredits,
           currentPeriodStart: now,
-          currentPeriodEnd: addInterval(now, plan.interval, input.periods ?? 1),
+          currentPeriodEnd: addInterval(now, plan.interval, periods),
           gateway: input.gateway,
           gatewaySubscriptionId: input.gatewaySubscriptionId,
           createdBy: input.actorId ?? null,
@@ -130,7 +138,8 @@ export const activatePlan = async (input: ActivatePlanInput): Promise<ISubscript
 
     tenant.currentPlanId = plan._id;
     tenant.currentSubscriptionId = subscription._id;
-    tenant.limits = { maxUsers: plan.limits.maxUsers ?? null, maxCustomers: plan.limits.maxCustomers ?? null };
+    tenant.limits = { maxUsers: plan.limits.maxUsers ?? null, maxCustomers: null };
+    const creditFields = await PolicyCredits.startPeriod(tenant._id, policyCredits, session);
     // Targeted update, not tenant.save(): a client created before the lifecycle existed has no
     // lifecycle.state yet, and a full save would fail validation (TenantLifecycleService stores it on its first move).
     await Tenant.updateOne({ _id: tenant._id }, { $set: { currentPlanId: tenant.currentPlanId, currentSubscriptionId: tenant.currentSubscriptionId, limits: tenant.limits } }, { session });
@@ -145,7 +154,7 @@ export const activatePlan = async (input: ActivatePlanInput): Promise<ISubscript
         'lifecycle.suspendedFromState': null,
         'entitlements.source': 'subscription',
         'entitlements.policies.assigned': null,
-        'entitlements.aiCredits.assigned': null,
+        ...creditFields,
         'entitlements.assignedAt': now,
       },
       action: 'tenant.plan.activated',
@@ -153,6 +162,47 @@ export const activatePlan = async (input: ActivatePlanInput): Promise<ISubscript
 
     return subscription;
   });
+};
+
+/** Billing periods a subscription covers (e.g. 12 months on a yearly plan = 1). */
+const periodsOf = (s: Pick<ISubscription, 'currentPeriodStart' | 'currentPeriodEnd' | 'planSnapshot'>) => {
+  const a = new Date(s.currentPeriodStart);
+  const b = new Date(s.currentPeriodEnd);
+  const months = (b.getUTCFullYear() - a.getUTCFullYear()) * 12 + (b.getUTCMonth() - a.getUTCMonth());
+  return Math.max(1, Math.round(s.planSnapshot?.interval === 'year' ? months / 12 : months));
+};
+
+/**
+ * Gives the plan's CURRENT policy credits to the clients already on it (their active subscription
+ * is for this plan): plan credits x the periods they paid for, for the period they are in. What
+ * they used is kept. Used after a plan's credits are set or changed (older plans had none, so
+ * their clients had unlimited uploads). Without `apply` it only reports what would change.
+ */
+export const applyPlanCredits = async (planId: Types.ObjectId | string, options: { apply: boolean; actorId?: Types.ObjectId | null }) => {
+  const plan = await Plan.findById(planId).lean();
+  if (!plan) throw ApiError.notFound('Plan not found.');
+  const credits = plan.limits?.policyCredits ?? null;
+  const subscriptions = await Subscription.find({ planId: plan._id, status: { $in: ['active', 'past_due'] } }).lean();
+  const tenants = await Tenant.find({ _id: { $in: subscriptions.map((s) => s.tenantId) } }).select('name currentSubscriptionId entitlements').lean();
+  const byId = new Map(tenants.map((t) => [t._id.toString(), t]));
+  const clients: { tenantId: string; name: string; before: number | null; after: number | null; used: number }[] = [];
+  for (const sub of subscriptions) {
+    const tenant = byId.get(sub.tenantId.toString());
+    if (!tenant || String(tenant.currentSubscriptionId) !== sub._id.toString()) continue;
+    const after = credits === null ? null : credits * periodsOf(sub);
+    const before = tenant.entitlements?.aiCredits?.assigned ?? null;
+    clients.push({ tenantId: tenant._id.toString(), name: tenant.name, before, after, used: tenant.entitlements?.aiCredits?.used ?? 0 });
+    if (!options.apply || before === after) continue;
+    await withTransaction(async (session) => {
+      await Subscription.updateOne({ _id: sub._id }, { $set: { policyCredits: after } }, { session });
+      await PolicyCredits.setTotal(tenant._id, after, session);
+      await AuditService.record(
+        { actor: options.actorId ? { kind: 'user', id: options.actorId.toString() } : { kind: 'system', id: 'plan-credits' }, action: 'tenant.credits.plan_applied', resourceType: 'Tenant', resourceId: tenant._id.toString(), metadata: { planId: plan._id.toString(), from: before, to: after } },
+        session
+      );
+    });
+  }
+  return { plan: { id: plan._id.toString(), name: plan.name, policyCredits: credits }, applied: options.apply, clients };
 };
 
 export const listForTenant = async (tenantId: Types.ObjectId | string) => {

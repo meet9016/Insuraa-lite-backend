@@ -11,6 +11,14 @@ export const createCustomerSchema = z.object({
   name: z.string().min(2, 'Name must be at least 2 characters'),
   email: optionalEmail.transform((v) => v || undefined),
   phone: z.string().min(7, 'Phone number must be at least 7 digits'),
+  /** PAN (optional): 5 letters, 4 digits, 1 letter; an empty value removes it on update. */
+  pan: z
+    .string()
+    .trim()
+    .toUpperCase()
+    .regex(/^([A-Z]{5}[0-9]{4}[A-Z])?$/, 'Enter a valid PAN (e.g. ABCDE1234F)')
+    .optional()
+    .transform((v) => v || undefined),
   dateOfBirth: z.string().optional(),
   gender: z.enum(['Male', 'Female', 'Other']).optional(),
   address: z

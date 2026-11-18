@@ -6,7 +6,8 @@
  *                      checked BEFORE the upload is accepted.
  *   submit()           a finished upload (no insurance type: the AI detects it from the document):
  *                      checks it really is a PDF, stores it (TempFileStore), and in
- *                      ONE transaction creates the job and takes 1 AI credit (ledger + audit). The same
+ *                      ONE transaction creates the job and takes 1 policy credit (ledger + audit; from
+ *                      the agent's allocation when an agent uploads, policyCredits.service.ts). The same
  *                      Idempotency-Key from the same user returns the same job without a new charge.
  *   get()              only the job's creator, in the same company; results are refused after 2 hours
  *                      (410 RESULT_EXPIRED), checked here on every read (not left to the TTL index).
@@ -25,9 +26,10 @@ import { Types } from 'mongoose';
 import { env } from '../../../config/env.js';
 import { ApiError } from '../../../core/http/apiError.js';
 import { withTransaction } from '../../../core/db/transaction.js';
-import { Tenant } from '../tenants/tenant.model.js';
 import { ExtractionJob, IExtractionJob, ACTIVE_EXTRACTION_STATUSES, ExtractionStatus } from './extractionJob.model.js';
 import { debitForNewJob, refundJob } from './credits.js';
+import * as PolicyCredits from './policyCredits.service.js';
+import { IMembership } from '../memberships/membership.model.js';
 import { failureFor } from './errors.js';
 import { INSURANCE_TYPES } from './ai/prompts.js';
 import { getTempFileStore } from './storage/localDiskStore.js';
@@ -99,10 +101,15 @@ export const assertAvailable = (): void => {
   if (!env.OPENAI_API_KEY) throw ApiError.serviceUnavailable('AI policy reading is not configured on this server yet. Please contact support.', 'AI_EXTRACTION_NOT_CONFIGURED');
 };
 
-export const config = async (tenantId: Types.ObjectId) => {
-  const tenant = await Tenant.findById(tenantId).select('entitlements').lean();
-  const credits = tenant?.entitlements?.aiCredits;
-  const assigned = credits?.assigned ?? null;
+type Member = Pick<IMembership, '_id' | 'role' | 'policyCredits'>;
+
+/**
+ * Upload settings, and the credits of the signed-in member: an agent sees their own allocation
+ * (scope 'agent'), everyone else the company's pool (scope 'company'). `aiCredits` (remaining =
+ * what this member can still use) is kept for older screens.
+ */
+export const config = async (tenantId: Types.ObjectId, membership: Member) => {
+  const credits = await PolicyCredits.forMember(tenantId, membership);
   let available = true;
   let unavailableReason: string | null = null;
   try {
@@ -111,6 +118,7 @@ export const config = async (tenantId: Types.ObjectId) => {
     available = false;
     unavailableReason = (error as ApiError).message;
   }
+  const usable = credits.scope === 'agent' ? credits.remaining : credits.unallocated;
   return {
     available,
     unavailableReason,
@@ -118,17 +126,14 @@ export const config = async (tenantId: Types.ObjectId) => {
     maxFileSizeMb: env.PDF_MAX_FILE_SIZE_MB,
     insuranceTypes: INSURANCE_TYPES,
     model: env.OPENAI_MODEL,
-    aiCredits: { assigned, used: credits?.used ?? 0, remaining: assigned === null ? null : Math.max(0, assigned - (credits?.used ?? 0)) },
+    credits,
+    aiCredits: { assigned: credits.scope === 'agent' ? credits.allocated : credits.total, used: credits.used, remaining: usable },
     resultRetentionMinutes: RESULT_RETENTION_MS / 60_000,
   };
 };
 
 /** Cheap check before accepting a large upload (the transaction in submit() is the real one). */
-export const assertHasCredit = async (tenantId: Types.ObjectId): Promise<void> => {
-  const tenant = await Tenant.findById(tenantId).select('entitlements').lean();
-  const a = tenant?.entitlements?.aiCredits;
-  if (a && a.assigned !== null && a.assigned !== undefined && a.used >= a.assigned) throw ApiError.forbidden('You have no AI credits left. Contact Insuraa to add more.', 'AI_CREDITS_EXHAUSTED');
-};
+export const assertHasCredit = (tenantId: Types.ObjectId, membership: Member): Promise<void> => PolicyCredits.assertCanUpload(tenantId, membership);
 
 export const findOwn = async (id: string, tenantId: Types.ObjectId, userId: Types.ObjectId) => {
   if (!Types.ObjectId.isValid(id)) throw new ApiError(404, 'Extraction not found.', undefined, 'EXTRACTION_NOT_FOUND');
@@ -137,8 +142,9 @@ export const findOwn = async (id: string, tenantId: Types.ObjectId, userId: Type
   return job as IExtractionJob;
 };
 
-export const submit = async (input: { tenantId: Types.ObjectId; userId: Types.ObjectId; idempotencyKey: string; upload: UploadedFile }) => {
+export const submit = async (input: { tenantId: Types.ObjectId; userId: Types.ObjectId; membership: Pick<IMembership, '_id' | 'role'>; idempotencyKey: string; upload: UploadedFile }) => {
   const { tenantId, userId, idempotencyKey, upload } = input;
+  const payer = PolicyCredits.payerOf(input.membership);
   const existing = await ExtractionJob.findOne({ tenantId, createdBy: userId, idempotencyKey }).lean();
   if (existing) {
     await removeQuietly(upload.path);
@@ -166,12 +172,12 @@ export const submit = async (input: { tenantId: Types.ObjectId; userId: Types.Ob
             file: { name: safeName(upload.originalname), sizeBytes: upload.size, sha256 },
             storage: { nodeId: store.nodeId, originalKey: key, limitedKey: null, limitedSha256: null, state: 'ORIGINAL' },
             deadlineAt: new Date(now.getTime() + env.EXTRACTION_JOB_TIMEOUT_MS),
-            credit: { chargedAt: now, refundedAt: null },
+            credit: { chargedAt: now, refundedAt: null, membershipId: payer.kind === 'agent' ? payer.membershipId : null },
           },
         ],
         { session }
       );
-      await debitForNewJob({ tenantId, userId, jobId }, session);
+      await debitForNewJob({ tenantId, userId, jobId, payer }, session);
     });
   } catch (error) {
     await store.remove(key);

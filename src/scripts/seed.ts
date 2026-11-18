@@ -12,8 +12,8 @@ import { User } from '../modules/platform/users/user.model.js';
 import { Tenant } from '../modules/platform/tenants/tenant.model.js';
 import { Membership } from '../modules/platform/memberships/membership.model.js';
 import { Plan } from '../modules/platform/plans/plan.model.js';
-import { Subscription } from '../modules/platform/billing/subscription.model.js';
-import { Payment } from '../modules/platform/billing/payment.model.js';
+import '../modules/platform/billing/subscription.model.js';
+import '../modules/platform/billing/payment.model.js';
 import * as TenantService from '../modules/platform/tenants/tenant.service.js';
 import * as BillingService from '../modules/platform/billing/billing.service.js';
 import { Customer } from '../modules/tenant/customers/customer.model.js';
@@ -25,6 +25,7 @@ import { Customer } from '../modules/tenant/customers/customer.model.js';
  *  owner1@insuraa.com      / password123   → Client One (paid plan)
  *  owner2@insuraa.com      / password123   → Client Two (on trial)
  *  staff@insuraa.com       / password123   → staff in BOTH clients (shows the workspace picker)
+ *  sales@insuraa.com       / password123   → Insuraa sales executive (Super Admin panel, CRM), looks after Client One
  */
 const PASSWORD = 'password123';
 
@@ -41,9 +42,9 @@ const seed = async () => {
     await User.create({ name: 'Super Admin', email: 'superadmin@insuraa.com', password: PASSWORD, isSuperAdmin: true });
 
     const [, pro] = await Plan.create([
-      { code: 'starter_monthly', name: 'Starter', priceInPaise: 99900, interval: 'month', limits: { maxUsers: 3, maxCustomers: 500 }, features: ['customers'], sortOrder: 1 },
-      { code: 'pro_monthly', name: 'Pro', priceInPaise: 249900, interval: 'month', limits: { maxUsers: 10, maxCustomers: 5000 }, features: ['customers', 'reports'], sortOrder: 2 },
-      { code: 'pro_yearly', name: 'Pro (yearly)', priceInPaise: 2499000, interval: 'year', limits: { maxUsers: 10, maxCustomers: 5000 }, features: ['customers', 'reports'], sortOrder: 3 },
+      { code: 'silver_yearly', name: 'Silver', priceInPaise: 999900, interval: 'year', limits: { maxUsers: 5, policyCredits: 1000 }, features: ['customers'], sortOrder: 1 },
+      { code: 'gold_yearly', name: 'Gold', priceInPaise: 2499900, interval: 'year', limits: { maxUsers: 15, policyCredits: 5000 }, features: ['customers', 'reports'], sortOrder: 2 },
+      { code: 'platinum_yearly', name: 'Platinum', priceInPaise: 4499900, interval: 'year', limits: { maxUsers: 30, policyCredits: 10000 }, features: ['customers', 'reports'], sortOrder: 3 },
     ]);
 
     const one = await TenantService.createTenantWithOwner({
@@ -85,6 +86,10 @@ const seed = async () => {
         }
       });
     }
+
+    // Insuraa's own sales executive (platform staff, never a client member), assigned Client One.
+    const sales = await User.create({ name: 'Neha Sharma', email: 'sales@insuraa.com', password: PASSWORD, platformRole: 'sales_executive', trialUsed: true });
+    await Tenant.updateOne({ _id: one.tenant._id }, { $set: { 'crm.assignedStaffId': sales._id, 'crm.assignedAt': new Date() } });
   });
 
   console.log('✅ Seed done. Logins (password: password123):');
@@ -92,6 +97,7 @@ const seed = async () => {
   console.log('   owner1@insuraa.com      → Client One (Pro plan)');
   console.log('   owner2@insuraa.com      → Client Two (trial)');
   console.log('   staff@insuraa.com       → both clients (workspace picker)');
+  console.log('   sales@insuraa.com       → sales executive in the Super Admin panel (Client One assigned)');
 };
 
 seed()

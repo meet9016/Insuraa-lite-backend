@@ -237,8 +237,8 @@ try {
 
   // Super admin assigns plan → active, trial data kept
   const plans = await call('GET', '/v1/platform/plans', { token: saTok });
-  const starter = plans.json.data.find((p) => p.code === 'starter_monthly');
-  const assign = await call('POST', `/v1/platform/tenants/${newCo._id}/assign-plan`, { token: saTok, body: { planId: starter._id, amountInPaise: 99900, note: 'UPI' } });
+  const starter = plans.json.data.find((p) => p.code === 'silver_yearly');
+  const assign = await call('POST', `/v1/platform/tenants/${newCo._id}/assign-plan`, { token: saTok, body: { planId: starter._id, amountInPaise: starter.priceInPaise, note: 'UPI' } });
   check('assign plan', assign.status === 200, JSON.stringify(assign.json));
   const after = await call('GET', '/v1/app/customers', { token: newTok });
   check('after purchase app works again (same client, same data)', after.status === 200);

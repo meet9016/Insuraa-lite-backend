@@ -10,6 +10,8 @@
  * - Registration completion (company + Admin, then the same provisioning as Super Admin clients), invitation acceptance,
  *   logout (this device), logout everywhere, sessions list/revoke, password change and reset.
  * Identity events are written to the audit log (never passwords or tokens).
+ * Entering a company at sign-in (login, workspace picker, switch, registration, invitation) is
+ * recorded as that company's last login (TenantActivityService); a token refresh is not a login.
  */
 import { Types } from 'mongoose';
 import { env } from '../../config/env.js';
@@ -31,6 +33,8 @@ import * as ProvisioningService from '../platform/atlas/provisioning.service.js'
 import * as AuditService from '../platform/audit/audit.service.js';
 import { LoginInput, UpdateProfileInput, ChangePasswordInput } from './auth.validation.js';
 import * as RegistrationService from '../platform/registrations/registration.service.js';
+import * as TenantActivityService from '../platform/tenants/tenantActivity.service.js';
+import { isPlatformAccount } from '../platform/staff/platformRoles.js';
 
 export interface AuthTokens {
   accessToken: string;
@@ -137,16 +141,23 @@ export const enterTenant = async (user: IUser, tenantId: string, sid: string): P
 const checkLanding = async (user: IUser): Promise<Workspace[]> => {
   const all = await listWorkspaces(user._id);
   if (all.length === 0) {
-    throw ApiError.forbidden(user.isSuperAdmin ? 'Super admins sign in through the admin panel.' : 'You are not part of any workspace yet.', user.isSuperAdmin ? 'USE_ADMIN_PANEL' : 'NO_WORKSPACE');
+    throw ApiError.forbidden(isPlatformAccount(user) ? 'Insuraa team accounts sign in through the admin panel.' : 'You are not part of any workspace yet.', isPlatformAccount(user) ? 'USE_ADMIN_PANEL' : 'NO_WORKSPACE');
   }
   assertSomeEnterable(all);
   return all;
 };
 
-const landing = async (user: IUser, sid: string): Promise<LoginResult> => {
+/** Enters a company at sign-in and records it as the company's latest login. */
+const signInTo = async (user: IUser, tenantId: string, sid: string): Promise<EnterResult> => {
+  const result = await enterTenant(user, tenantId, sid);
+  await TenantActivityService.recordLogin(result.tenant.id, user._id);
+  return result;
+};
+
+const landing = async (user: IUser, sid: string, { signIn = false } = {}): Promise<LoginResult> => {
   const all = await checkLanding(user);
   const workspaces = enterable(all);
-  if (workspaces.length === 1) return { next: 'app', ...(await enterTenant(user, workspaces[0].tenantId, sid)) };
+  if (workspaces.length === 1) return { next: 'app', ...(await (signIn ? signInTo : enterTenant)(user, workspaces[0].tenantId, sid)) };
   return { next: 'select_tenant', selectionToken: generateSelectionToken(user._id.toString(), user.sessionVersion, sid), workspaces };
 };
 
@@ -156,7 +167,7 @@ export const login = async (input: LoginInput, meta: SessionMeta): Promise<{ res
   const user = await verifyCredentials(input.email, input.password);
   const workspaces = await listWorkspaces(user._id);
   if (workspaces.length === 0) {
-    if (user.isSuperAdmin) throw ApiError.forbidden('Super admins sign in through the admin panel.', 'USE_ADMIN_PANEL');
+    if (isPlatformAccount(user)) throw ApiError.forbidden('Insuraa team accounts sign in through the admin panel.', 'USE_ADMIN_PANEL');
     throw ApiError.forbidden('You are not part of any workspace yet.', 'NO_WORKSPACE');
   }
   // Every company of this user is expired/suspended: say so, and create no session.
@@ -164,7 +175,7 @@ export const login = async (input: LoginInput, meta: SessionMeta): Promise<{ res
   const { session, refreshToken } = await SessionService.create(user._id, 'tenant', meta);
   await User.updateOne({ _id: user._id }, { $set: { lastLoginAt: new Date() } });
   await audit('auth.login.succeeded', user._id, { scope: 'tenant' }, 'Session', session._id.toString());
-  return { result: await landing(user, session._id.toString()), refreshToken };
+  return { result: await landing(user, session._id.toString(), { signIn: true }), refreshToken };
 };
 
 /** Second step of login for users who belong to several tenants. */
@@ -179,12 +190,12 @@ export const selectTenant = async (selectionToken: string, tenantId: string): Pr
   if (!user || user.status !== 'active' || user.sessionVersion !== payload.sv || !(await SessionService.isActive(payload.sid, user._id))) {
     throw ApiError.unauthorized('Please log in again.');
   }
-  return enterTenant(user, tenantId, payload.sid);
+  return signInTo(user, tenantId, payload.sid);
 };
 
 /** Header dropdown: move to another tenant without logging in again (same device session). */
 export const switchTenant = async (user: IUser, tenantId: string, sid: string): Promise<EnterResult> => {
-  const result = await enterTenant(user, tenantId, sid);
+  const result = await signInTo(user, tenantId, sid);
   await audit('auth.tenant.switched', user._id, { tenantId });
   return result;
 };
@@ -210,7 +221,7 @@ export const completeRegistration = async (registrationToken: string, meta: Sess
   const { session, refreshToken } = await SessionService.create(user._id, 'tenant', meta);
   await User.updateOne({ _id: user._id }, { $set: { lastLoginAt: new Date() } });
   await audit('auth.login.succeeded', user._id, { scope: 'tenant', via: 'registration' }, 'Session', session._id.toString());
-  return { result: await enterTenant(user, tenant._id.toString(), session._id.toString()), refreshToken };
+  return { result: await signInTo(user, tenant._id.toString(), session._id.toString()), refreshToken };
 };
 
 /** Accepts an invitation (sign in or create an account) and enters that organization. */
@@ -218,7 +229,7 @@ export const acceptInvitation = async (input: AcceptInput, meta: SessionMeta): P
   const { user, tenantId } = await InvitationService.accept(input);
   const fresh = (await User.findById(user._id))!;
   const { session, refreshToken } = await SessionService.create(fresh._id, 'tenant', meta);
-  return { result: await enterTenant(fresh, tenantId, session._id.toString()), refreshToken };
+  return { result: await signInTo(fresh, tenantId, session._id.toString()), refreshToken };
 };
 
 // ---------- shared ----------
@@ -252,7 +263,7 @@ export const refresh = async (cookieToken: string | undefined, scope: TokenScope
   }
   const sid = session._id.toString();
   if (scope === 'platform') {
-    if (!user.isSuperAdmin) throw ApiError.unauthorized('Invalid session.', 'REFRESH_INVALID');
+    if (!user.isSuperAdmin && !user.platformRole) throw ApiError.unauthorized('Invalid session.', 'REFRESH_INVALID');
     return { result: { tokens: accessToken(user, 'platform', sid) }, newRefreshToken: newToken };
   }
   // Re-check membership: the user may have been removed from the tenant since the last refresh.
@@ -316,9 +327,10 @@ export const resetPassword = (token: string, newPassword: string) => {
 
 // ---------- super admin ----------
 
+/** Super admins and Insuraa staff (platformRole) sign in here; what staff may reach is limited by the guards. */
 export const platformLogin = async (input: LoginInput, meta: SessionMeta) => {
   const user = await verifyCredentials(input.email, input.password);
-  if (!user.isSuperAdmin) throw ApiError.forbidden('Super admin access required.');
+  if (!user.isSuperAdmin && !user.platformRole) throw ApiError.forbidden('Super admin access required.');
   const { session, refreshToken } = await SessionService.create(user._id, 'platform', meta);
   await User.updateOne({ _id: user._id }, { $set: { lastLoginAt: new Date() } });
   await audit('auth.login.succeeded', user._id, { scope: 'platform' }, 'Session', session._id.toString());

@@ -12,6 +12,11 @@
  * encrypted in a Credential (H3). When a reference changes, the hook checks it exists, is in the
  * same environment and belongs to THIS tenant. New tenants start at NOT_STARTED; nothing here
  * provisions anything. TenantService.toPublic() does not include `infra`.
+ *
+ * `activity` is when the company's own users last signed in / used the software (any user of the
+ * company; written by tenantActivity.service.ts, UTC). `crm` is Insuraa's sales view of the client:
+ * the assigned staff member and summaries kept in step with the CRM notes (crm/clientNote.model.ts),
+ * so the client list can filter and sort on them without reading the notes.
  */
 import { Schema, model, Types, Model } from 'mongoose';
 import { RegistryEnvironment, TENANT_INFRA_STATUSES, TENANT_MIGRATION_STATUSES, TenantMigrationStatus, environmentField, requireReference, RegistryIntegrityError } from '../atlas/atlasRegistry.shared.js';
@@ -33,10 +38,21 @@ export interface Allowance {
   used: number;
 }
 
+/**
+ * Policy credits (AI uploads): the company's pool. `allocated` is the sum of the credits reserved for
+ * agents (Membership.policyCredits.allocated) and `agentUsed` what agents have used of them; both are
+ * kept in step with the memberships by policyCredits.service.ts, in the same transactions.
+ */
+export interface CreditAllowance extends Allowance {
+  allocated?: number;
+  agentUsed?: number;
+}
+
 export interface TenantEntitlements {
   source: (typeof ENTITLEMENT_SOURCES)[number];
   policies: Allowance;
-  aiCredits: Allowance;
+  /** Policy credits: one per policy PDF uploaded and read by the AI. */
+  aiCredits: CreditAllowance;
   assignedAt?: Date | null;
 }
 
@@ -99,6 +115,25 @@ export interface TenantInfra {
   };
 }
 
+/** When the company's users last used Insuraa (any user; UTC). */
+export interface TenantActivity {
+  /** Latest successful sign-in into this company (login, workspace picker, switch, registration, invitation). */
+  lastLoginAt?: Date | null;
+  /** Latest meaningful request by a user of this company (throttled; see tenantActivity.service.ts). */
+  lastActiveAt?: Date | null;
+}
+
+/** Insuraa's sales view of the client (platform data; see modules/platform/crm). */
+export interface TenantCrm {
+  /** The Insuraa staff member (user with a platformRole) responsible for this client. */
+  assignedStaffId?: Types.ObjectId | null;
+  assignedAt?: Date | null;
+  /** Latest recorded interaction (CRM note). */
+  lastInteractionAt?: Date | null;
+  /** Earliest pending follow-up. */
+  nextFollowUpAt?: Date | null;
+}
+
 /** One document per client company. */
 export interface ITenant {
   _id: Types.ObjectId;
@@ -125,6 +160,8 @@ export interface ITenant {
     address?: { line1: string; line2?: string; city: string; state: string; country: string; pincode: string } | null;
   };
   infra: TenantInfra;
+  activity?: TenantActivity;
+  crm?: TenantCrm;
   createdBy?: Types.ObjectId | null;
   /** How the client was created: by a Super Admin, by public registration, or by the seed script. */
   origin?: 'superadmin' | 'registration' | 'seed' | null;
@@ -176,7 +213,12 @@ const tenantSchema = new Schema<ITenant>(
     entitlements: {
       source: { type: String, enum: ENTITLEMENT_SOURCES, default: 'none' },
       policies: { assigned: { type: Number, default: 0, min: 0 }, used: { type: Number, default: 0, min: 0 } },
-      aiCredits: { assigned: { type: Number, default: 0, min: 0 }, used: { type: Number, default: 0, min: 0 } },
+      aiCredits: {
+        assigned: { type: Number, default: 0, min: 0 },
+        used: { type: Number, default: 0, min: 0 },
+        allocated: { type: Number, default: 0, min: 0 },
+        agentUsed: { type: Number, default: 0, min: 0 },
+      },
       assignedAt: { type: Date, default: null },
     },
     currentPlanId: { type: Schema.Types.ObjectId, ref: 'Plan', default: null },
@@ -232,6 +274,16 @@ const tenantSchema = new Schema<ITenant>(
         collections: { type: [{ name: String, sourceCount: Number, copiedCount: Number, verified: Boolean, _id: false }], default: [] },
       },
     },
+    activity: {
+      lastLoginAt: { type: Date, default: null },
+      lastActiveAt: { type: Date, default: null },
+    },
+    crm: {
+      assignedStaffId: { type: Schema.Types.ObjectId, ref: 'User', default: null },
+      assignedAt: { type: Date, default: null },
+      lastInteractionAt: { type: Date, default: null },
+      nextFollowUpAt: { type: Date, default: null },
+    },
     createdBy: { type: Schema.Types.ObjectId, ref: 'User', default: null },
     origin: { type: String, enum: ['superadmin', 'registration', 'seed', null], default: null },
   },
@@ -278,5 +330,10 @@ tenantSchema.index({ 'contact.gstNumber': 1 }, { sparse: true });
 // registrations completing at the same time). Only registered companies, so existing data is unaffected.
 tenantSchema.index({ 'contact.phone': 1 }, { name: 'registration_phone_unique', unique: true, partialFilterExpression: { origin: 'registration', 'contact.phone': { $type: 'string' } } });
 tenantSchema.index({ 'contact.gstNumber': 1 }, { name: 'registration_gst_unique', unique: true, partialFilterExpression: { origin: 'registration', 'contact.gstNumber': { $type: 'string' } } });
+
+// CRM: a staff member's clients by activity, and the client list's activity / follow-up filters and sorts.
+tenantSchema.index({ 'crm.assignedStaffId': 1, 'activity.lastActiveAt': -1 });
+tenantSchema.index({ 'activity.lastActiveAt': -1 });
+tenantSchema.index({ 'crm.nextFollowUpAt': 1 }, { partialFilterExpression: { 'crm.nextFollowUpAt': { $type: 'date' } } });
 
 export const Tenant: Model<ITenant> = model<ITenant>('Tenant', tenantSchema);

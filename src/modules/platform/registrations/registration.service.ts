@@ -47,6 +47,7 @@ import * as GstService from '../integrations/gst.service.js';
 import * as PincodeService from '../integrations/pincode.service.js';
 import { Registration, IRegistration } from './registration.model.js';
 import { takeQuota } from './registrationThrottle.model.js';
+import { isPlatformAccount } from '../staff/platformRoles.js';
 
 const OTP_TTL_MS = 10 * 60 * 1000;
 const OTP_MAX_ATTEMPTS = 5;
@@ -103,8 +104,8 @@ export const start = async (input: RegistrationStartInput, meta: { ip?: string }
   const gstNumber = input.gstNumber?.trim() ? input.gstNumber.trim().toUpperCase() : undefined;
 
   // The email: looked up, but the answer is the same whatever is found (see the header).
-  const [usedTrial, user] = await Promise.all([Registration.exists({ email, status: 'COMPLETED' }), User.findOne({ email }).select('isSuperAdmin trialUsed').lean()]);
-  const blockedReason: IRegistration['blockedReason'] = user?.isSuperAdmin ? 'SUPERADMIN_EMAIL' : usedTrial || user?.trialUsed ? 'TRIAL_ALREADY_USED' : null;
+  const [usedTrial, user] = await Promise.all([Registration.exists({ email, status: 'COMPLETED' }), User.findOne({ email }).select('isSuperAdmin platformRole trialUsed').lean()]);
+  const blockedReason: IRegistration['blockedReason'] = isPlatformAccount(user) ? 'SUPERADMIN_EMAIL' : usedTrial || user?.trialUsed ? 'TRIAL_ALREADY_USED' : null;
   // Hashed for every request (same work and timing whether or not the email has an account).
   const passwordHash = await bcrypt.hash(input.password, 10);
   if (await companyWith('contact.phone', phone)) throw duplicate('This mobile number is already registered with Insuraa.', 'PHONE_ALREADY_REGISTERED');

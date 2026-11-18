@@ -8,6 +8,8 @@
  *   GET  /:id          the job (creator only); 410 after the 2-hour result retention
  *   GET  /:id/document the uploaded PDF, to show beside the policy form (creator only, until saved)
  *   POST /:id/cancel   cancel (refunded only while still queued)
+ *   POST /:id/save     zero-touch save: customer found or created from the PDF (PAN, mobile, email),
+ *                      the policy, the family tree and the agent, in one request (autoSetup.service.ts)
  * All need the `policies.create` permission. Uploads: 20 per user per hour (plus AI credits).
  */
 import { Router } from 'express';
@@ -16,6 +18,8 @@ import { asyncHandler } from '../../../core/http/asyncHandler.js';
 import { requirePermission } from '../../../core/middlewares/tenantContext.middleware.js';
 import * as ExtractionController from './extraction.controller.js';
 import { receivePdf } from './upload.middleware.js';
+import { validate } from '../../../core/middlewares/validate.middleware.js';
+import { autoSaveSchema } from './autoSetup.validation.js';
 
 const uploadLimiter = rateLimit({
   windowMs: 60 * 60 * 1000,
@@ -34,5 +38,6 @@ router.post('/', canUpload, uploadLimiter, ExtractionController.precheck, receiv
 router.get('/:id', canUpload, asyncHandler(ExtractionController.get));
 router.get('/:id/document', canUpload, asyncHandler(ExtractionController.document));
 router.post('/:id/cancel', canUpload, asyncHandler(ExtractionController.cancel));
+router.post('/:id/save', canUpload, validate({ body: autoSaveSchema }), asyncHandler(ExtractionController.save));
 
 export const extractionRoutes = router;

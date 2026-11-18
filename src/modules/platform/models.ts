@@ -25,6 +25,7 @@ import './workers/workerHeartbeat.model.js';
 import './extractions/extractionJob.model.js';
 import './extractions/aiCreditLedger.model.js';
 import './masters/masters.model.js';
+import './crm/clientNote.model.js';
 import { legacyModels } from '../../core/db/tenantModels.js';
 
 // Customer, StaffProfile, Policy and Claim on the shared connection (LEGACY_SHARED tenants).

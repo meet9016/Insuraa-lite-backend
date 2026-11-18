@@ -134,8 +134,10 @@ try {
   check("sub-agent 2 can update contact details of their policy's customer", (await call('PATCH', `/v1/app/customers/${father._id}`, { token: sub2Tok, body: { email: 'rajesh@example.com' } })).status === 200);
   check('…but not rename a company customer (403)', (await call('PATCH', `/v1/app/customers/${father._id}`, { token: sub2Tok, body: { name: 'Other Name' } })).json.code === 'CUSTOMER_FIELD_LOCKED');
   check('agent cannot change a policy premium (403)', (await call('PATCH', `/v1/app/policies/${p1._id}`, { token: sub1Tok, body: { premiumPaise: 1 } })).status === 403);
-  check('agent cannot create a policy (403)', (await call('POST', '/v1/app/policies', { token: sub1Tok, body: { policyNumber: 'NOPE', customerId: c1.json.data._id, type: 'Health', insurer: 'Any Insurer', sumInsuredPaise: 1, premiumPaise: 1, startDate: inFuture(1), endDate: inFuture(30) } })).status === 403);
-  check('agent cannot open PDF upload (403)', (await call('GET', '/v1/app/policy-extractions/config', { token: sub1Tok })).status === 403);
+  // Policy credits phase: agents upload PDFs from their portal, but never type a policy in by hand.
+  check('agent cannot create a policy by hand (403 AGENT_UPLOAD_ONLY)', (await call('POST', '/v1/app/policies', { token: sub1Tok, body: { policyNumber: 'NOPE', customerId: c1.json.data._id, type: 'Health', insurer: 'Any Insurer', sumInsuredPaise: 1, premiumPaise: 1, startDate: inFuture(1), endDate: inFuture(30) } })).json.code === 'AGENT_UPLOAD_ONLY');
+  const upCfg = await call('GET', '/v1/app/policy-extractions/config', { token: sub1Tok });
+  check('agent opens PDF upload: their own credits (none allocated yet)', upCfg.status === 200 && upCfg.json.data?.credits?.scope === 'agent' && upCfg.json.data.credits.remaining === 0, JSON.stringify(upCfg.json.data?.credits));
   check('agent cannot reassign a policy (403)', (await call('POST', `/v1/app/policies/${p1._id}/agent`, { token: mainTok, body: { agentId: main.userId } })).status === 403);
   check('agent cannot add insurers (403)', (await call('POST', '/v1/app/insurers', { token: sub1Tok, body: { name: 'Agent Insurer' } })).status === 403);
   check('agent cannot open billing (403)', (await call('GET', '/v1/app/billing', { token: mainTok })).status === 403);

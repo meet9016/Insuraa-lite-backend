@@ -30,6 +30,9 @@ export const members = async (tenantId: string) => {
     role: m.role,
     status: m.status,
     joinedAt: m.joinedAt ?? null,
+    // This user's sign-in / activity in THIS client (tenantActivity.service.ts; null before tracking).
+    lastLoginAt: m.lastLoginAt ?? null,
+    lastActiveAt: m.lastActiveAt ?? null,
     permissions: effectivePermissions(m.role, m.permissionGrants, m.permissionDenials),
   }));
 };

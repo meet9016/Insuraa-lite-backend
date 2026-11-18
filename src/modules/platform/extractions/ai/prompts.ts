@@ -56,6 +56,7 @@ export const COMMON_FIELDS: Record<string, FieldSpec> = {
   customer_mobile: s,
   customer_email: s,
   customer_address: s,
+  customer_pan: s,
   insurance_company_name: s,
   plan_name: s,
   policy_type: s,
@@ -156,6 +157,7 @@ const RULES = `RULES:
 - insurance_company_name: the insurer's name EXACTLY as printed (do not shorten, translate or invent).
 - customer_name: policyholder / insured / proposer name EXACTLY as printed (not nominee, not agent, not insurer).
 - customer_mobile: the policyholder's 10-digit Indian mobile number, digits only (remove +91, spaces, dashes); not the insurer/agent/helpline number. If it is masked in the document (e.g. XXXXXX5365), return it exactly as printed. If not present => null.
+- customer_pan: the policyholder's / proposer's PAN (Permanent Account Number, 10 characters like ABCDE1234F) exactly as printed, also when partly masked; not the insurer's, agent's or a company's PAN; else null.
 - customer_email / customer_address: the policyholder's, as printed (an email partly masked like DXXXXXX2@GMAIL.COM exactly as printed), else null.
 - plan_name: the product / plan name as the insurer sells it (e.g. "Care Supreme", "Elevate"). If a product name AND a coded plan variant are both printed (e.g. Product Name "ELEVATE", Plan Name "Elevate_2A+2K_1_Year"), plan_name = the product name and policy_type = the variant. policy_type: the policy variant or product category as printed (e.g. "Individual", "Term Plan"), else null.
 - plan_type: whether the policy is new, a renewal or ported, in the document's own words (e.g. "New", "Fresh", "Renewal", "Portability", "Port"), else null. Do not decide it from other sections.

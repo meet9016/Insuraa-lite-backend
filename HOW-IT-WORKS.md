@@ -9,7 +9,7 @@ and `.env.example`.
 |---|---|---|---|
 | Backend API | `Insuraa-lite-backend` | 5000 | both frontends |
 | Client app | `Insuraa-lite-frontend` | 3003 | each client's owner, admins and staff |
-| Super Admin | `Insuraa-lite-superadmin` | 3004 | you (the platform owner) |
+| Super Admin | `Insuraa-lite-superadmin` | 3004 | you (the platform owner) and your sales executives (CRM only) |
 
 The browser never talks to a database. Only the backend does.
 
@@ -17,7 +17,8 @@ The browser never talks to a database. Only the backend does.
 
 - **Platform database** (`insuraa_platform_dev` in development): users, clients (tenants),
   memberships, invitations, sessions, plans, billing, the Atlas registry, provisioning jobs,
-  audit logs, emails.
+  audit logs, emails, and the sales CRM (staff are users with a `platformRole`; client notes and
+  follow-ups in `clientnotes`; assignment and activity summaries on each tenant).
 - **One database per client**, on that client's own free M0 cluster in its own Atlas project:
   customers, policies, claims, staff profiles. Named `insuraa_<clientId>`.
 - Older clients (and any client created while `PROVISIONING_MODE=off`) use the platform database
@@ -44,8 +45,9 @@ PROVISIONING_FAILED            ACTIVE_PAID (plan activated: same client, project
 - **Lifecycle job** (`src/jobs/lifecycle.job.ts`, every 5 minutes): trial ends soon → `TRIAL_EXPIRING`
   (email); trial over → `TRIAL_EXPIRED` (sessions ended, company + Super Admins emailed, retention
   `TRIAL_RETENTION_DAYS`=14 starts); retention over → `CLEANUP_ELIGIBLE` (Super Admins emailed).
-- **Allowances** (`entitlements.service.ts`): trial = 50 policies + 50 AI credits. A policy counts when
-  created; deleting it gives nothing back; the 51st is refused (`POLICY_QUOTA_EXCEEDED`).
+- **Allowances** (`entitlements.service.ts`): trial = 50 policies + 50 policy credits. A policy counts
+  when created; deleting it gives nothing back; the 51st is refused (`POLICY_QUOTA_EXCEEDED`). Paid
+  plans: see "Policy credits" below (plans no longer limit customers).
 - **Deletion** (`tenantDeletion.service.ts`): Super Admin only, `CLEANUP_ELIGIBLE` only (and the 14 days
   re-checked from the trial end date), never for a client that paid, name typed to confirm, and only
   while a background worker runs (worker heartbeat, `workers/workerHealth.ts`; otherwise
@@ -152,7 +154,8 @@ GET  /api/v1/app/policies/summary         the dashboard overview (policies.read)
 ```
 POST /api/v1/app/policy-extractions   (one PDF + Idempotency-Key; policies.create; type detected from the PDF)
   → upload streamed to a temp folder (TempFileStore / LocalDiskStore), checked for "%PDF-"
-  → ONE transaction: job created + 1 AI credit taken (aicreditledger + audit log)
+  → ONE transaction: job created + 1 policy credit taken (company pool, or the uploading agent's
+    allocation; aicreditledger + audit log; see "Policy credits")
 extraction worker (every API instance; only the instance holding the file claims the job)
   CHECKING_PDF    file exists, SHA-256 matches the upload
   LIMITING_PAGES  new PDF with pages 1..12 only (pdf-lib), re-checked by pdf-lib AND pdf.js; original deleted
@@ -179,6 +182,78 @@ GET /api/v1/app/policy-extractions/:id   (creator only; 410 after 2 hours)
 - Switch: `AI_EXTRACTION_ENABLED` (off by default in production). Key: `OPENAI_API_KEY` (backend only).
 - Tests use generated PDFs and a local mock OpenAI (`tests/support/mockOpenAI.ts`); in tests the env
   rules refuse any non-local OpenAI address.
+
+## Zero-touch save: customer, family tree, agent (after a PDF is read)
+
+`POST /api/v1/app/policy-extractions/:id/save` (`src/modules/tenant/extractions/autoSetup.service.ts`)
+turns a completed reading into a policy with its people, in ONE request. The upload page calls it for
+every PDF when "Save automatically" is on; "Review & save" (the form) still lets the user choose.
+
+```
+1. Customer   same PAN (one person, one PAN) > the one clear match (same full mobile / email, or same
+              name + masked mobile ending the same) > NEW customer from the PDF: name (title dropped),
+              mobile as printed, email, PAN, address + pincode, date of birth, gender.
+              A matched customer only gets what is MISSING (never overwritten); a full printed mobile
+              completes a masked one that ends the same. Agents only use customers they can see.
+2. Policy     PolicyService.create (same rules, quota, PDF attached, one policy per reading).
+              Fails -> a customer created in step 1 is deleted again (no orphans).
+3. Family     the customer's household, else ONE High-confidence suggestion, else NEW "<Surname> Family"
+              with the policyholder as Self + insured persons + a nominee who is family (relationship
+              as printed; linked to an existing customer when exactly one has that name). Nobody is
+              added twice; the policy is linked. Needs familyGroups.manage.
+4. Agent      an agent's upload is theirs; otherwise the agent the printed code / mobile clearly
+              matches (agent.match.ts), for users with policies.assign.
+```
+
+- Steps 3–4 never undo the saved policy; a problem there comes back in `setup.warnings`.
+- Saves run one at a time per company (in-process queue), so several PDFs of one household uploaded
+  together create ONE customer and ONE family. A retry of a saved reading returns the same policy.
+- Missing policyholder name or mobile: `422 NEEDS_REVIEW` (the row waits for "Review & save").
+- PAN: read by the AI (`customer_pan`; a masked PAN is shown, never used), stored on the customer
+  (`customer.pan`, indexed, unique per company by the service: `DUPLICATE_PAN`).
+
+## Reports hub (client app → Reports)
+
+`/api/v1/app/reports` (`src/modules/tenant/reports/reports.service.ts`): six registers built live
+from the company's records, each viewable (KPIs, charts, searchable paged table) and downloadable as CSV
+(`/:key/export`, at most 10,000 rows): Master Policy Register, Expected Commission (recorded, or estimated
+from the policy's commission %; monthly forecast; overdue = unpaid 45+ days after start; 90-day renewal
+forecast), Client Portfolio (ranked by annual premium, cross-sell gaps, multi-policy families), Renewals
+(-30 to +90 days, with the follow-ups recorded), Team Performance (agents' policies, credits, commission;
+staff logins) and the AI Credit Ledger (every charge, refund and plan grant, running usage).
+Each report has its own permission; agents get only their own business, never the team or ledger.
+Not recorded, so not reported: AI token counts and renewal reminder deliveries.
+
+## Policy credits (plans, agents' allocations)
+
+One credit = one policy PDF uploaded and read by the AI. A plan sells credits per billing period
+(`plan.limits.policyCredits`, e.g. Silver 1,000 / Gold 5,000 / Platinum 10,000 a year; null = unlimited,
+which is what older plans without the field mean). Every change goes through ONE service:
+`src/modules/platform/extractions/policyCredits.service.ts`.
+
+```
+tenant.entitlements.aiCredits   assigned (plan credits x periods paid), used (everyone),
+                                allocated (sum of agents' allocations), agentUsed (agents' part of used)
+membership.policyCredits        allocated / used, per agent login (role 'agent')
+rule: (used - agentUsed) + allocated <= assigned      — allocations are part of the plan, never extra
+```
+
+- **Company user uploads**: `used + 1 + (allocated - agentUsed) <= assigned`, so credits reserved for
+  agents can't be used by anyone else (`CREDITS_ALLOCATED_TO_AGENTS`; none left: `AI_CREDITS_EXHAUSTED`).
+- **Agent uploads**: their membership `used + 1 <= allocated` (`AGENT_CREDITS_EXHAUSTED`), then the
+  pool's `used` and `agentUsed` + 1. Agents start with 0, upload only from a PDF (a policy they save
+  from it is assigned to them; never by hand: `AGENT_UPLOAD_ONLY`), and can't see or change allocations.
+- **Allocating** (`PUT /v1/app/policy-credits/agents/:membershipId`, agents.manage): never more than is
+  free (`INSUFFICIENT_CREDITS`), never below what the agent used (`ALLOCATION_BELOW_USED`); lowering it
+  frees the rest for the company. `GET /v1/app/policy-credits` (agents.read) lists the pool and every
+  agent; `GET /v1/app/policy-credits/me` is what the signed-in member can use (agents: their own).
+- Every check is part of the update itself (conditional updates inside a transaction), so parallel
+  uploads or allocations can't overshoot. A failed reading is refunded to whoever paid (the job's
+  `credit.membershipId`); a retried upload with the same Idempotency-Key is never charged twice.
+- **New plan period** (`BillingService.activatePlan`): used counters back to 0; agents keep their
+  allocations if they fit the new total, otherwise they are cleared.
+- Default plans: `npm run bootstrap` adds Silver / Gold / Platinum (yearly) when missing. Their prices
+  are placeholders: set real ones in Super Admin → Plans before selling, and deactivate older plans.
 
 ## Provisioning (where clients get their project and cluster)
 
@@ -241,6 +316,48 @@ shows the same line starting with ⚠️. Common ones:
 | `NO_CAPACITY` | Organization project limit reached; the job waits |
 | `TENANT_DB_UNREACHABLE` | Usually Atlas still applying the IP rule; retried automatically |
 
+## Sales team and CRM (Super Admin panel)
+
+Insuraa's own sales executives work in the Super Admin panel next to you. Everything is platform
+data; no client database is read.
+
+| Who | Signs in | Reaches |
+|---|---|---|
+| Super admin (`user.isSuperAdmin`) | `/v1/platform/auth/login` | everything under `/v1/platform` |
+| Staff (`user.platformRole = 'sales_executive'`) | the same login | only `/v1/platform/auth/*` and `/v1/platform/crm/*`, and there only the clients assigned to them |
+
+- **Guards** (`core/middlewares/authenticate.middleware.ts`): `requirePlatform` = platform token +
+  `requireSuperAdmin` (staff get `403 SUPER_ADMIN_REQUIRED`) on every Super Admin route;
+  `requirePlatformTeam` (super admin or staff) only on the CRM router, mounted before it in
+  `routes/index.ts`. Inside the CRM, `crm.service.ts` limits staff to `tenant.crm.assignedStaffId
+  = them`; any other client answers 404. Staff never belong to a client company (they can't be
+  invited, register, own a client or sign in to the client app: `USE_ADMIN_PANEL`).
+- **Staff accounts** (`modules/platform/staff/`, super admin only, `/v1/platform/staff`): add
+  (temporary password, changed at first sign-in: `mustChangePassword`), edit, deactivate /
+  reactivate (signed out at once), new temporary password, assign / reassign / unassign clients
+  (`POST /staff/assignments`; pending follow-ups move to the new person). All audited.
+- **Notes and follow-ups** (`modules/platform/crm/`, `clientnotes`): a note = client, text, type
+  (Call, WhatsApp, Email, Meeting, Other), when, author (id + name kept), optional follow-up (due
+  time, reason, status Pending / Completed / Cancelled, who closed it). Notes are never edited or
+  deleted; a follow-up is completed (optionally with an outcome note that can schedule the next
+  one), rescheduled or cancelled. `tenant.crm.lastInteractionAt` / `nextFollowUpAt` are kept in step
+  so the client list can filter and sort without reading notes.
+- **Client activity** (`tenants/tenantActivity.service.ts`): `tenant.activity.lastLoginAt` (a
+  sign-in into the company: login, workspace picker, switch, registration, invitation; not a token
+  refresh) and `lastActiveAt` (any `/v1/app` request of a company with access, except the AI
+  extraction status poll), plus the same two per membership (each user in that company). Written
+  at most once per 5 minutes per user (in-process cache + conditional update, so several servers
+  stay bounded), never awaited by the request, UTC. Older clients: `npm run crm:backfill-activity
+  -- --apply` fills last login from `user.lastLoginAt`, only for people in exactly one company.
+- **Lists and dashboards**: the client-list filters and sorts (`crm/clientQuery.ts`) are shared by
+  the Super Admin Clients list (`GET /v1/platform/tenants`) and the staff list (`GET /crm/clients`):
+  assigned staff / unassigned, account active / inactive, trial / paid / expired, active in 7 days,
+  never logged in, inactive 7 / 15 / 30 days, follow-up due today / overdue, search incl. owner
+  email; sorts newest, oldest, most / least recently active, upcoming follow-up. "Today" is the
+  India business day (`Asia/Kolkata`); the panel shows times in the viewer's time zone.
+  `GET /crm/dashboard` (staff: own clients) and `GET /v1/platform/sales-overview` (super admin:
+  engagement, follow-ups, per-staff performance over 7 / 30 / 90 days) count recorded data only.
+
 ## Folder map (backend `src/`)
 
 ```
@@ -249,7 +366,8 @@ core/          shared building blocks: auth tokens, middlewares, tenant DB conne
 modules/
   auth/        login, registration, invitations accept, refresh, password reset (HTTP layer)
   platform/    everything in the platform database: users, tenants, memberships, invitations,
-               sessions, email, billing, plans, audit, credentials, atlas (provisioning)
+               sessions, email, billing, plans, audit, credentials, atlas (provisioning),
+               staff (Insuraa's sales team) and crm (client notes, follow-ups, sales dashboards)
   tenant/      everything in a client's own database: customers, policies, claims, staff, team
   super-admin/ Super Admin routes and dashboard
 jobs/          background workers (provisioning, trial/subscription status)
@@ -269,7 +387,9 @@ reached through `tenantModels()` (the client's own database). See `CONVENTIONS.m
 |---|---|
 | `npm run test:unit` | small pieces: Atlas client guards, provisioning steps, sessions, encryption |
 | `npm run test:integration` | database rules and tenant isolation |
-| `npm run test:e2e` | login, roles, invitations, two clients kept apart |
+| `npm run test:e2e` | login, roles, invitations, two clients kept apart; `npm run test:crm`: staff access limits, notes, follow-ups, assignment, activity tracking |
 | `npm run test:workflow` | the whole system over HTTP with a mock Atlas (scenarios A–G) |
 | `tests/unit/extraction.test.ts` (in `test:unit`) | AI policy extraction with generated PDFs and a mock OpenAI: 12-page limit on every path, credits, recovery, isolation |
+| `tests/unit/autoSetup.test.ts` (in `test:unit`) | zero-touch save: customer from the PDF (PAN, pincode), matching by PAN, filling gaps, family tree, no duplicates, parallel saves, rollback, agents |
+| `tests/unit/policyCredits.test.ts` (in `test:unit`) | policy credits: plan limit, agents' allocations and limits, refunds, parallel uploads and allocations, isolation, agents saving from their upload |
 | `tests/unit/generateModule.test.ts` (in `test:unit`) | `npm run make` on a temporary copy of the backend: layered files, tenant-scoped model registered in `tenantModels.ts`, the copy compiles |

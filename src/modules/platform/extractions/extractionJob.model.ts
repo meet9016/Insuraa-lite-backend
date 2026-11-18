@@ -71,7 +71,8 @@ export interface IExtractionJob {
   finishedAt: Date | null;
   result: ExtractionResult | null;
   error: { code: string; message: string } | null;
-  credit: { chargedAt: Date | null; refundedAt: Date | null };
+  /** membershipId: the agent whose allocation paid (null: the company's pool). */
+  credit: { chargedAt: Date | null; refundedAt: Date | null; membershipId?: Types.ObjectId | null };
   resultExpiresAt: Date | null;
   purgeAt: Date | null;
   createdAt: Date;
@@ -113,7 +114,7 @@ const extractionJobSchema = new Schema<IExtractionJob>(
     finishedAt: { type: Date, default: null },
     result: { type: Schema.Types.Mixed, default: null },
     error: { type: new Schema({ code: String, message: String }, { _id: false }), default: null },
-    credit: { chargedAt: { type: Date, default: null }, refundedAt: { type: Date, default: null } },
+    credit: { chargedAt: { type: Date, default: null }, refundedAt: { type: Date, default: null }, membershipId: { type: Schema.Types.ObjectId, default: null } },
     resultExpiresAt: { type: Date, default: null },
     purgeAt: { type: Date, default: null },
   },

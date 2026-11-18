@@ -1,9 +1,18 @@
 /**
  * Plan model (platform collection): the plans you sell, with price in paise,
- * billing interval, limits copied to the tenant on purchase, and feature flags.
+ * billing interval, limits applied to the tenant on purchase, and feature flags.
+ *
+ * Limits: users (seats) and POLICY CREDITS per billing period (e.g. Silver 1,000 / Gold 5,000 /
+ * Platinum 10,000 a year): one credit per policy PDF uploaded and read by the AI. Plans no longer
+ * limit customers. null = unlimited.
  */
 import { Schema, model, Types, Model } from 'mongoose';
-import { TenantLimits } from '../tenants/tenant.model.js';
+
+export interface PlanLimits {
+  maxUsers: number | null;
+  /** Policy credits for one billing period (a yearly plan: per year). null = unlimited. */
+  policyCredits: number | null;
+}
 
 /**
  * What you sell. Never change the price of a plan clients already bought:
@@ -17,7 +26,7 @@ export interface IPlan {
   priceInPaise: number;
   currency: string;
   interval: 'month' | 'year';
-  limits: TenantLimits;
+  limits: PlanLimits;
   features: string[];
   isActive: boolean;
   isPublic: boolean;
@@ -37,7 +46,7 @@ const planSchema = new Schema<IPlan>(
     interval: { type: String, enum: ['month', 'year'], required: true },
     limits: {
       maxUsers: { type: Number, default: null },
-      maxCustomers: { type: Number, default: null },
+      policyCredits: { type: Number, default: null, min: 1 },
     },
     features: { type: [String], default: [] },
     isActive: { type: Boolean, default: true },

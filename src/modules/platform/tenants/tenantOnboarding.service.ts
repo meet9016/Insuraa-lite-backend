@@ -17,7 +17,7 @@ import { CreateTenantBody } from './tenant.validation.js';
 
 export const createClient = async (input: CreateTenantBody, actor: { id: Types.ObjectId; name: string }) => {
   const ownerEmail = input.owner.email.toLowerCase().trim();
-  if (await User.exists({ email: ownerEmail, isSuperAdmin: true })) throw ApiError.badRequest('A super admin account cannot own a client.');
+  if (await User.exists({ email: ownerEmail, $or: [{ isSuperAdmin: true }, { platformRole: { $type: 'string' } }] })) throw ApiError.badRequest('A super admin account cannot own a client.');
 
   const tenant = await TenantService.createTenantShell(input, actor.id);
   await AuditService.record({

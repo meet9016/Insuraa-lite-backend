@@ -31,6 +31,7 @@ import * as AuditService from '../audit/audit.service.js';
 import { IAuditLog } from '../audit/auditLog.model.js';
 import * as EmailService from '../email/email.service.js';
 import { Invitation, IInvitation, INVITATION_TTL_MS } from './invitation.model.js';
+import { isPlatformAccount } from '../staff/platformRoles.js';
 
 const hashToken = (token: string) => crypto.createHash('sha256').update(token).digest('hex');
 const newToken = () => crypto.randomBytes(32).toString('base64url');
@@ -97,8 +98,8 @@ export const create = async (tenantId: Types.ObjectId, inviter: Inviter, input: 
   }
 
   // Only facts about THIS organization are revealed: already a member / already invited.
-  const user = await User.findOne({ email }).select('_id isSuperAdmin').lean();
-  if (user?.isSuperAdmin) throw ApiError.badRequest('This email cannot be invited.');
+  const user = await User.findOne({ email }).select('_id isSuperAdmin platformRole').lean();
+  if (isPlatformAccount(user)) throw ApiError.badRequest('This email cannot be invited.');
   if (input.agentRef && input.role !== TenantRole.AGENT) throw ApiError.badRequest('Only agents can be linked to an agent record.');
   if (input.agentRef && (await Membership.exists({ tenantId, agentRef: input.agentRef }))) throw ApiError.conflict('This agent already has a login.', 'ALREADY_MEMBER');
   if (user && (await Membership.exists({ userId: user._id, tenantId, status: 'active' }))) {
@@ -246,7 +247,7 @@ export const accept = async (input: AcceptInput): Promise<{ user: IUser; tenantI
       [user] = await User.create([{ name: input.name, email: invitation.email, phone: input.phone, password: input.password, mustChangePassword: false }], { session });
       created = true;
     }
-    if (user.isSuperAdmin) throw ApiError.badRequest('This account cannot join an organization.');
+    if (isPlatformAccount(user)) throw ApiError.badRequest('This account cannot join an organization.');
 
     const existing = await Membership.findOne({ userId: user._id, tenantId: tenant._id }).session(session);
     if (existing && existing.status === 'active') {

@@ -38,6 +38,7 @@ export const AUDIT_RESOURCE_TYPES = [
   'InsuranceType',
   'InsuranceCompany',
   'PortalLink',
+  'ClientNote',
 ] as const;
 
 export interface IAuditLog {

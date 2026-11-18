@@ -114,7 +114,9 @@ test('agent permissions are capped: a grant outside what agents may hold is igno
   const p = perms.effectivePermissions('agent', ['customers.delete', 'policies.create', 'claims.read', 'billing.read', 'team.manage', 'policies.update']);
   assert.ok(p.includes('policies.read') && p.includes('policies.update'));
   assert.ok(p.includes('customers.read') && p.includes('familyGroups.manage'), 'own customers and families');
-  assert.ok(!p.includes('customers.delete') && !p.includes('policies.create') && !p.includes('claims.read') && !p.includes('billing.read'));
+  // Policy credits phase: agents upload policy PDFs (policies.create), paid from their allocation.
+  assert.ok(p.includes('policies.create'), 'agents upload policies');
+  assert.ok(!p.includes('customers.delete') && !p.includes('claims.read') && !p.includes('billing.read'));
   assert.ok(!p.includes('team.manage') && !p.includes('policies.assign') && !p.includes('commissions.manage') && !p.includes('agents.manage') && !p.includes('settings.manage'));
 });
 

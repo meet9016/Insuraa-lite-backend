@@ -110,6 +110,15 @@ export const sameName = (a?: string | null, b?: string | null): boolean => {
   return wx.length > 1 && wy.length > 1 && wx[0] === wy[0] && wx[wx.length - 1] === wy[wy.length - 1];
 };
 
+/** A full Indian PAN (5 letters, 4 digits, 1 letter), upper-cased; null when missing, masked or invalid. */
+export const parsePan = (raw?: string | null): string | null => {
+  const v = (raw ?? '').toUpperCase().replace(/[\s-]/g, '');
+  return /^[A-Z]{5}[0-9]{4}[A-Z]$/.test(v) ? v : null;
+};
+
+/** The 6-digit Indian pincode in an address, or null. */
+export const pincodeOf = (address?: string | null): string | null => (address ?? '').match(/(?:^|\D)([1-9]\d{2}\s?\d{3})(?:\D|$)/)?.[1]?.replace(/\s/g, '') ?? null;
+
 /** Derived, searchable contact fields for a stored mobile number. */
 export const mobileKeys = (raw?: string | null) => {
   const m = parseMobile(raw);

@@ -18,7 +18,11 @@
  * Phase 3: agents manage their own customer portfolio and families (customers.read / create /
  * update, familyGroups.read / manage), limited on the server to the customers and families they own
  * (or their sub-agents own) and the customers of the policies they can see (customers/customerAccess.ts).
- * They never upload or create policies, assign policies, manage agents, billing or settings.
+ * Policy upload: agents hold policies.create so they can upload policy PDFs from their portal; each
+ * upload uses one of the policy credits their company allocated to them (0 until it does;
+ * policyCredits.service.ts), and they can only save a policy from their own upload (never by hand),
+ * which is then assigned to them (policy.service.ts create()).
+ * They never assign policies, manage agents or their own credits, billing or settings.
  */
 import { TenantRoleType } from './roles.js';
 
@@ -62,7 +66,7 @@ const STAFF: Permission[] = [...VIEWER, 'customers.create', 'customers.update', 
 const MANAGER: Permission[] = [...STAFF, 'customers.delete', 'policies.delete', 'claims.decide', 'staff.update', 'policies.assign', 'agents.read', 'commissions.read', 'commissions.manage'];
 const ADMIN: Permission[] = [...MANAGER, 'team.invite', 'team.manage', 'billing.read', 'settings.manage', 'agents.manage', 'commissions.approve'];
 /** Agents: their own (and their sub-agents') policies, customers, families and follow-ups; their own commission records. */
-const AGENT: Permission[] = ['policies.read', 'policies.team', 'customers.read', 'customers.create', 'customers.update', 'familyGroups.read', 'familyGroups.manage', 'followups.read', 'followups.manage', 'commissions.read'];
+const AGENT: Permission[] = ['policies.read', 'policies.create', 'policies.team', 'customers.read', 'customers.create', 'customers.update', 'familyGroups.read', 'familyGroups.manage', 'followups.read', 'followups.manage', 'commissions.read'];
 /** The most an agent can ever hold (an admin may also let them correct their own policies). */
 export const AGENT_GRANTABLE: readonly Permission[] = [...AGENT, 'policies.update'];
 

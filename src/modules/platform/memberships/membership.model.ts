@@ -33,6 +33,15 @@ export interface IMembership {
    */
   agentRef?: Types.ObjectId | null;
   joinedAt?: Date;
+  /** This user's latest sign-in into this organization (tenantActivity.service.ts). */
+  lastLoginAt?: Date | null;
+  /** This user's latest meaningful activity in this organization (throttled). */
+  lastActiveAt?: Date | null;
+  /**
+   * Agents: the policy credits the company reserved for them out of its plan, and how many they
+   * used (policyCredits.service.ts). Only the company changes `allocated`; `used` follows uploads.
+   */
+  policyCredits?: { allocated: number; used: number };
   createdAt: Date;
   updatedAt: Date;
 }
@@ -49,6 +58,12 @@ const membershipSchema = new Schema<IMembership>(
     invitedBy: { type: Schema.Types.ObjectId, ref: 'User', default: null },
     agentRef: { type: Schema.Types.ObjectId, default: null },
     joinedAt: Date,
+    lastLoginAt: { type: Date, default: null },
+    lastActiveAt: { type: Date, default: null },
+    policyCredits: {
+      allocated: { type: Number, default: 0, min: 0 },
+      used: { type: Number, default: 0, min: 0 },
+    },
   },
   { timestamps: true, toJSON: { versionKey: false } }
 );

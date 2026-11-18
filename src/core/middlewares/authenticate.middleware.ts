@@ -4,10 +4,15 @@
  * authenticate(scope) verifies the Bearer access token (cookies are NOT accepted for API calls,
  * so cross-site requests can't ride on a cookie), loads the user, and rejects: blocked users,
  * revoked sessions (session row revoked/expired, or sessionVersion bumped), tokens of the wrong
- * scope, and non-super-admins on platform routes. While user.mustChangePassword is set, only
- * routes created with { allowPasswordChange: true } (change password, /me, logout, sessions)
- * are reachable; everything else gets 403 PASSWORD_CHANGE_REQUIRED.
- * requirePlatform = authenticate('platform') + platform request context.
+ * scope, and platform tokens of anyone who is neither a super admin nor Insuraa staff
+ * (user.platformRole). While user.mustChangePassword is set, only routes created with
+ * { allowPasswordChange: true } (change password, /me, logout, sessions) are reachable; everything
+ * else gets 403 PASSWORD_CHANGE_REQUIRED.
+ *
+ * Platform guards:
+ * - requirePlatform: super admins only (every /api/v1/platform route except the CRM).
+ * - requirePlatformTeam: super admins and active staff (/api/v1/platform/crm only); the CRM
+ *   service then limits staff to their assigned clients.
  */
 import { Request, Response, NextFunction, RequestHandler } from 'express';
 import { ApiError } from '../http/apiError.js';
@@ -48,7 +53,7 @@ export const authenticate = (scope: TokenScope, options: AuthenticateOptions = {
       if (user.sessionVersion !== payload.sv || !(await SessionService.isActive(payload.sid, user._id))) {
         throw ApiError.unauthorized('Session ended. Please log in again.', 'SESSION_REVOKED');
       }
-      if (scope === 'platform' && !user.isSuperAdmin) throw ApiError.forbidden('Super admin access required.');
+      if (scope === 'platform' && !user.isSuperAdmin && !user.platformRole) throw ApiError.forbidden('Super admin access required.');
       if (user.mustChangePassword && !options.allowPasswordChange) {
         throw ApiError.forbidden('Please change your password to continue.', 'PASSWORD_CHANGE_REQUIRED');
       }
@@ -62,10 +67,19 @@ export const authenticate = (scope: TokenScope, options: AuthenticateOptions = {
   };
 };
 
-/** Super admin routes: authenticate, then run everything in platform (cross-tenant) context. */
-export const requirePlatform: RequestHandler[] = [authenticate('platform'), (_req, _res, next) => runAsPlatform(() => next())];
+/** After authenticate('platform'): only a super admin goes on (staff get 403 SUPER_ADMIN_REQUIRED). */
+export const requireSuperAdmin: RequestHandler = (req, _res, next) => {
+  if (!req.user?.isSuperAdmin) return next(ApiError.forbidden('Super admin access required.', 'SUPER_ADMIN_REQUIRED'));
+  next();
+};
 
-/** Super admin routes reachable while a password change is pending (/me, change password). */
+/** Super admin routes: authenticate, super admin only, then run everything in platform (cross-tenant) context. */
+export const requirePlatform: RequestHandler[] = [authenticate('platform'), requireSuperAdmin, (_req, _res, next) => runAsPlatform(() => next())];
+
+/** CRM routes: a super admin or Insuraa staff (scoped to their clients by the CRM service). */
+export const requirePlatformTeam: RequestHandler[] = [authenticate('platform'), (_req, _res, next) => runAsPlatform(() => next())];
+
+/** Platform routes reachable while a password change is pending (/me, change password); super admins and staff. */
 export const requirePlatformAllowPasswordChange: RequestHandler[] = [
   authenticate('platform', { allowPasswordChange: true }),
   (_req, _res, next) => runAsPlatform(() => next()),
