@@ -71,3 +71,30 @@ export const verifyPortalToken = (token: string): PortalPayload => {
   if (decoded.scope !== 'portal' || !decoded.tid || !decoded.lid) throw new jwt.JsonWebTokenError('Not a portal token');
   return decoded;
 };
+
+/**
+ * Customer app access token (scope 'customer', Insuraa Customer mobile app). `sub` is the
+ * CustomerAccount id (platform `customeraccounts`), never a staff User id.
+ * - account-level: no lid/tid/cid; reaches only /v1/customer/auth/* and /v1/customer/me*.
+ * - link-bound: lid (CustomerLink), tid (agency) and cid (the agency's Customer record); required by
+ *   customerContext for agency data, which re-checks the link on every request.
+ * Rejected by verifyAccessToken (staff and platform routes), verifySelectionToken and verifyPortalToken.
+ */
+export interface CustomerAccessPayload {
+  scope: 'customer';
+  sub: string;
+  sid: string;
+  sv: number;
+  lid?: string;
+  tid?: string;
+  cid?: string;
+}
+export const generateCustomerAccessToken = (payload: Omit<CustomerAccessPayload, 'scope'>): string =>
+  sign({ ...payload, scope: 'customer' } satisfies CustomerAccessPayload, env.JWT_EXPIRES_IN);
+export const verifyCustomerToken = (token: string): CustomerAccessPayload => {
+  const decoded = verify(token) as CustomerAccessPayload;
+  if (decoded.scope !== 'customer' || !decoded.sub || !decoded.sid || typeof decoded.sv !== 'number') throw new jwt.JsonWebTokenError('Not a customer token');
+  const bound = [decoded.lid, decoded.tid, decoded.cid].filter(Boolean).length;
+  if (bound !== 0 && bound !== 3) throw new jwt.JsonWebTokenError('Malformed customer token');
+  return decoded;
+};

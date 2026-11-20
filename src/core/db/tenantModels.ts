@@ -19,6 +19,8 @@ import { followUpSchema, IFollowUp } from '../../modules/tenant/followups/follow
 import { familyGroupSchema, IFamilyGroup } from '../../modules/tenant/familyGroups/familyGroup.model.js';
 import { commissionSchema, ICommission } from '../../modules/tenant/commissions/commission.model.js';
 import { portalLinkSchema, IPortalLink } from '../../modules/tenant/portal/portalLink.model.js';
+import { vaultDocumentSchema, IVaultDocument, documentGrantSchema, IDocumentGrant, documentRequestSchema, IDocumentRequest, documentActivitySchema, IDocumentActivity } from '../../modules/tenant/vault/vault.models.js';
+import { customerRequestSchema, ICustomerRequest, claimAssistanceSchema, IClaimAssistanceRequest, customerNotificationSchema, ICustomerNotification } from '../../modules/tenant/customerRequests/customerRequests.models.js';
 
 export interface TenantModels {
   Customer: Model<ICustomer>;
@@ -31,6 +33,14 @@ export interface TenantModels {
   FamilyGroup: Model<IFamilyGroup>;
   Commission: Model<ICommission>;
   PortalLink: Model<IPortalLink>;
+  // Insuraa Customer app (Phases 4-7)
+  VaultDocument: Model<IVaultDocument>;
+  DocumentGrant: Model<IDocumentGrant>;
+  DocumentRequest: Model<IDocumentRequest>;
+  DocumentActivity: Model<IDocumentActivity>;
+  CustomerRequest: Model<ICustomerRequest>;
+  ClaimAssistanceRequest: Model<IClaimAssistanceRequest>;
+  CustomerNotification: Model<ICustomerNotification>;
 }
 
 /** Model name -> schema. Collection names follow Mongoose defaults (customers, staffprofiles, ...). */
@@ -45,6 +55,13 @@ const SCHEMAS = {
   FamilyGroup: familyGroupSchema,
   Commission: commissionSchema,
   PortalLink: portalLinkSchema,
+  VaultDocument: vaultDocumentSchema,
+  DocumentGrant: documentGrantSchema,
+  DocumentRequest: documentRequestSchema,
+  DocumentActivity: documentActivitySchema,
+  CustomerRequest: customerRequestSchema,
+  ClaimAssistanceRequest: claimAssistanceSchema,
+  CustomerNotification: customerNotificationSchema,
 } as const;
 
 export const TENANT_MODEL_NAMES = Object.keys(SCHEMAS) as (keyof TenantModels)[];
@@ -67,6 +84,13 @@ export const modelsFor = (connection: Connection): TenantModels => {
     FamilyGroup: build('FamilyGroup'),
     Commission: build('Commission'),
     PortalLink: build('PortalLink'),
+    VaultDocument: build('VaultDocument'),
+    DocumentGrant: build('DocumentGrant'),
+    DocumentRequest: build('DocumentRequest'),
+    DocumentActivity: build('DocumentActivity'),
+    CustomerRequest: build('CustomerRequest'),
+    ClaimAssistanceRequest: build('ClaimAssistanceRequest'),
+    CustomerNotification: build('CustomerNotification'),
   };
   cache.set(connection, models);
   return models;

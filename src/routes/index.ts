@@ -34,6 +34,10 @@ import { commissionRoutes } from '../modules/tenant/commissions/commission.route
 import { superAdminRoutes } from '../modules/super-admin/superAdmin.routes.js';
 import { crmRoutes } from '../modules/platform/crm/crm.routes.js';
 import { portalRoutes } from '../modules/tenant/portal/portal.routes.js';
+import { customerAppRoutes } from '../modules/customer/customerApp.routes.js';
+import { customerAppAccessRoutes } from '../modules/tenant/customerAppAccess/customerAppAccess.routes.js';
+import { customerWorkRoutes } from '../modules/tenant/customerRequests/staff.routes.js';
+import { pushOutbox } from '../modules/platform/customerAccounts/customerPush.js';
 import { outbox } from '../modules/platform/email/email.service.js';
 import { smsOutbox } from '../modules/platform/integrations/sms.service.js';
 
@@ -53,6 +57,11 @@ router.use('/v1/auth', authRoutes);
 // ---- Customer portal: public, opened with a private link and a PIN (portal.service.ts) ----
 router.use('/v1/portal', portalRoutes);
 
+// ---- Insuraa Customer mobile app: customer tokens only (customerAuth.middleware.ts) ----
+// The agency comes from the customer's token + link, re-checked on every request; customer tokens are
+// refused by every /v1/app, /v1/auth and /v1/platform route (verifyAccessToken accepts only tenant/platform).
+router.use('/v1/customer', customerAppRoutes);
+
 // ---- Client app: tenant token required, data from that tenant's own database ----
 // Billing has the same lifecycle check as the rest of /v1/app: a blocked company is refused here too
 // (no online payment in this phase; a Super Admin activates plans).
@@ -60,6 +69,8 @@ router.use('/v1/app/billing', tenantContext(), tenantBillingRoutes);
 
 const app = Router();
 app.use(tenantContext());
+// Customer app access (invite / revoke) for a customer record; before the customer CRUD routes.
+app.use('/customers', customerAppAccessRoutes);
 app.use('/customers', customerRoutes);
 app.use('/policies', policyRoutes);
 app.use('/claims', claimRoutes);
@@ -79,6 +90,8 @@ app.use('/agents', agentRoutes);
 app.use('/follow-ups', followUpRoutes);
 app.use('/family-groups', familyGroupRoutes);
 app.use('/commissions', commissionRoutes);
+// Insuraa Customer app work for staff: document requests, shared documents, customer requests, claim assistance.
+app.use('/', customerWorkRoutes);
 router.use('/v1/app', app);
 
 // ---- Super admin: platform token required ----
@@ -93,6 +106,11 @@ if (env.APP_ENV !== 'production' && env.EMAIL_TRANSPORT === 'outbox') {
     const to = typeof req.query.to === 'string' ? req.query.to.toLowerCase() : undefined;
     const messages = outbox.messages.filter((m) => !to || m.to === to).slice(-50).reverse();
     ApiResponse.success(res, 'Development outbox', messages.map(({ to: recipient, subject, text, template, sentAt }) => ({ to: recipient, subject, text, template, sentAt })));
+  });
+}
+if (env.APP_ENV !== 'production' && env.PUSH_TRANSPORT === 'outbox') {
+  router.get('/dev/push', (_req: Request, res: Response) => {
+    ApiResponse.success(res, 'Development push outbox', pushOutbox.messages.slice(-50).reverse().map(({ to, ...m }) => ({ ...m, to: `…${to.slice(-6)}` })));
   });
 }
 if (env.APP_ENV !== 'production' && env.SMS_PROVIDER === 'outbox') {

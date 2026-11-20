@@ -28,7 +28,8 @@
     "test:workflow": "tsx tests/e2e/workflow.e2e.mts",
     "credits:apply-plans": "tsx src/scripts/applyPlanCredits.ts",
     "crm:backfill-activity": "tsx src/scripts/backfillActivity.ts",
-    "test:crm": "node tests/e2e/salesCrm.e2e.mjs"
+    "test:crm": "node tests/e2e/salesCrm.e2e.mjs",
+    "dev:customer-sandbox": "node tests/support/customerAppSandbox.mjs"
   },
   "repository": {
     "type": "git",

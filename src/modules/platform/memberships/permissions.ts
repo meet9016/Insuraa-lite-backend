@@ -31,6 +31,14 @@ export const PERMISSIONS = [
   'customers.create',
   'customers.update',
   'customers.delete',
+  // Insuraa Customer app: invite a customer, see / revoke their app access (customers they can see).
+  'customers.appInvite',
+  // Insuraa Customer app: ask customers for documents, open documents shared with you, handle customer
+  // requests (profile / family changes, claim assistance). Agents: only customers they can see.
+  'documents.request',
+  'documents.sharedRead',
+  'customerRequests.read',
+  'customerRequests.manage',
   'policies.read',
   'policies.create',
   'policies.update',
@@ -62,11 +70,11 @@ export const PERMISSIONS = [
 export type Permission = (typeof PERMISSIONS)[number];
 
 const VIEWER: Permission[] = ['customers.read', 'policies.read', 'claims.read', 'staff.read', 'team.read', 'followups.read', 'familyGroups.read'];
-const STAFF: Permission[] = [...VIEWER, 'customers.create', 'customers.update', 'policies.create', 'policies.update', 'claims.create', 'claims.update', 'followups.manage', 'familyGroups.manage'];
+const STAFF: Permission[] = [...VIEWER, 'customers.create', 'customers.update', 'customers.appInvite', 'documents.request', 'documents.sharedRead', 'customerRequests.read', 'customerRequests.manage', 'policies.create', 'policies.update', 'claims.create', 'claims.update', 'followups.manage', 'familyGroups.manage'];
 const MANAGER: Permission[] = [...STAFF, 'customers.delete', 'policies.delete', 'claims.decide', 'staff.update', 'policies.assign', 'agents.read', 'commissions.read', 'commissions.manage'];
 const ADMIN: Permission[] = [...MANAGER, 'team.invite', 'team.manage', 'billing.read', 'settings.manage', 'agents.manage', 'commissions.approve'];
 /** Agents: their own (and their sub-agents') policies, customers, families and follow-ups; their own commission records. */
-const AGENT: Permission[] = ['policies.read', 'policies.create', 'policies.team', 'customers.read', 'customers.create', 'customers.update', 'familyGroups.read', 'familyGroups.manage', 'followups.read', 'followups.manage', 'commissions.read'];
+const AGENT: Permission[] = ['policies.read', 'policies.create', 'policies.team', 'customers.read', 'customers.create', 'customers.update', 'customers.appInvite', 'documents.request', 'documents.sharedRead', 'customerRequests.read', 'customerRequests.manage', 'familyGroups.read', 'familyGroups.manage', 'followups.read', 'followups.manage', 'commissions.read'];
 /** The most an agent can ever hold (an admin may also let them correct their own policies). */
 export const AGENT_GRANTABLE: readonly Permission[] = [...AGENT, 'policies.update'];
 

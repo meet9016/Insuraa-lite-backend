@@ -20,7 +20,7 @@ import { modelsFor, TENANT_MODEL_NAMES } from './tenantModels.js';
  *   2  customer email optional: the unique email index only covers customers with an email
  *      (upgradeTenantDatabase replaces the old index once)
  */
-export const TENANT_SCHEMA_VERSION = 3;
+export const TENANT_SCHEMA_VERSION = 4;
 export const META_COLLECTION = '_system.meta';
 const META_ID = 'tenant';
 
@@ -104,6 +104,8 @@ export const initializeTenantDatabase = async (
  * next connection; it never blocks the workspace.
  *   2: replace the customers' unique email index with one that ignores customers without an email.
  *   3: the customers' PAN index (finding a customer by PAN when policies are uploaded).
+ *   4: the Insuraa Customer app collections (vault, document grants / requests / activity, customer
+ *      requests, claim assistance, notifications) and their indexes.
  */
 export const upgradeTenantDatabase = async (conn: Connection, meta: TenantMeta): Promise<void> => {
   const done = new Set((meta.migrations ?? []).map((m) => m.version));
@@ -134,6 +136,20 @@ export const upgradeTenantDatabase = async (conn: Connection, meta: TenantMeta):
       await record(3);
     } catch (error) {
       console.error(`Tenant database upgrade to version 3 failed for tenant ${meta.tenantId}; it is retried on the next connection. ${(error as Error)?.message ?? ''}`);
+    }
+  }
+  if (!done.has(4)) {
+    try {
+      const models = modelsFor(conn);
+      for (const name of ['VaultDocument', 'DocumentGrant', 'DocumentRequest', 'DocumentActivity', 'CustomerRequest', 'ClaimAssistanceRequest', 'CustomerNotification'] as const) {
+        await models[name].createCollection().catch((e: { codeName?: string }) => {
+          if (e?.codeName !== 'NamespaceExists') throw e;
+        });
+        await models[name].createIndexes();
+      }
+      await record(4);
+    } catch (error) {
+      console.error(`Tenant database upgrade to version 4 failed for tenant ${meta.tenantId}; it is retried on the next connection. ${(error as Error)?.message ?? ''}`);
     }
   }
 };

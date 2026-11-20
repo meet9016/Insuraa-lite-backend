@@ -41,6 +41,9 @@ import { Membership } from '../memberships/membership.model.js';
 import { Invitation } from '../invitations/invitation.model.js';
 import { User } from '../users/user.model.js';
 import { PasswordReset } from '../users/passwordReset.model.js';
+import * as CustomerLinkService from '../customerAccounts/customerLink.service.js';
+import * as CustomerInvitationService from '../customerAccounts/customerInvitation.service.js';
+import { getVaultStore } from '../../tenant/vault/vault.storage.js';
 import * as SessionService from '../sessions/session.service.js';
 import { Subscription } from '../billing/subscription.model.js';
 import { Payment } from '../billing/payment.model.js';
@@ -198,6 +201,12 @@ export const runDeletion = async (tenantId: Types.ObjectId, stillOwner: () => Pr
       // 2. Remove this client's memberships and invitations (only this client's).
       await Membership.deleteMany({ tenantId });
       await Invitation.deleteMany({ tenantId });
+      // Insuraa Customer app: this agency's customer links and pending invitations stop working.
+      // Customer accounts stay (the person may be a customer of other agencies).
+      await CustomerLinkService.revokeAllForTenant(tenantId, 'TENANT_DELETED');
+      await CustomerInvitationService.revokePendingFor({ tenantId });
+      // The agency's customer document vault files (its records go with the tenant database).
+      await getVaultStore().removeTenant(tenantId.toString());
       // 3. Each person: kept if they belong to any other company; otherwise their account goes.
       //    Every part is safe to repeat.
       let accountsRemoved = 0;

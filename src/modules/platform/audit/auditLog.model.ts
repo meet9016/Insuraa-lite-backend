@@ -12,7 +12,7 @@ import { Schema, model, Types, Model } from 'mongoose';
 import { RegistryEnvironment, environmentField, dropVersionKey, RegistryIntegrityError } from '../atlas/atlasRegistry.shared.js';
 import { sanitizeAuditMetadata } from './auditRedaction.js';
 
-export const AUDIT_ACTOR_TYPES = ['user', 'system', 'worker'] as const;
+export const AUDIT_ACTOR_TYPES = ['user', 'system', 'worker', 'customer'] as const;
 export const AUDIT_RESOURCE_TYPES = [
   'AtlasOrganization',
   'AtlasProject',
@@ -39,6 +39,9 @@ export const AUDIT_RESOURCE_TYPES = [
   'InsuranceCompany',
   'PortalLink',
   'ClientNote',
+  'CustomerAccount',
+  'CustomerLink',
+  'CustomerInvitation',
 ] as const;
 
 export interface IAuditLog {

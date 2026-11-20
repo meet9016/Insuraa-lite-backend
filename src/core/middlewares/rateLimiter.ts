@@ -52,3 +52,16 @@ export const authRateLimiter = rateLimit({
   },
 });
 
+
+/**
+ * Customer app sign-in, invitation, OTP and password-reset endpoints (per IP, separate counter from
+ * the staff limiter). Per-invitation / per-account limits (OTP attempts, resend cooldown, login
+ * lockout) are enforced by the customerAccounts services.
+ */
+export const customerAuthLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: env.AUTH_RATE_LIMIT_MAX_REQUESTS,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { success: false, code: 'RATE_LIMITED', message: 'Too many attempts. Please try again after 15 minutes.' },
+});

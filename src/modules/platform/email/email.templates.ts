@@ -3,6 +3,8 @@
  * Links are built from the configured frontend URLs only (CLIENT_URL / SUPERADMIN_CLIENT_URL),
  * never from request headers, so an attacker can't make Insuraa email a link to their own site.
  */
+import { CUSTOMER_EMAIL_TEMPLATES, customerCopy } from './customerEmail.templates.js';
+
 export const EMAIL_TEMPLATES = [
   'invitation',
   'invitation_reminder',
@@ -16,6 +18,7 @@ export const EMAIL_TEMPLATES = [
   'cleanup_eligible',
   'email_verification',
   'registration_notice',
+  ...CUSTOMER_EMAIL_TEMPLATES,
 ] as const;
 export type EmailTemplate = (typeof EMAIL_TEMPLATES)[number];
 
@@ -38,6 +41,15 @@ const page = (paragraphs: string[], link?: { url: string; label: string }): stri
 export const renderEmail = (template: EmailTemplate, data: Record<string, string | number>): RenderedEmail => {
   const d = (k: string) => String(data[k] ?? '');
   switch (template) {
+    // Insuraa Customer app emails, in the customer's language (customerEmail.templates.ts).
+    case 'customer_invitation':
+    case 'customer_otp':
+    case 'customer_password_reset_otp': {
+      const c = customerCopy(template, data);
+      const link = template === 'customer_invitation' ? { url: d('link'), label: c.linkLabel ?? 'Open' } : undefined;
+      const text = link ? `${c.lines.join('\n\n')}\n\n${link.label}: ${link.url}` : c.lines.join('\n\n');
+      return { subject: c.subject, text, html: page(c.lines, link) };
+    }
     case 'invitation':
     case 'invitation_reminder': {
       const lines = [

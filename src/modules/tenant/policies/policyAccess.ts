@@ -16,11 +16,25 @@ import { ApiError } from '../../../core/http/apiError.js';
 import { getContext } from '../../../core/context/requestContext.js';
 import { tenantModels } from '../../../core/db/tenantModels.js';
 
+/**
+ * Fail closed for customer app requests: these helpers answer "not limited" for any context without
+ * an agent, which is right for staff but would expose the whole agency to a customer. Customer code
+ * must use its own owner-filtered queries (modules/customer); reaching here from it is a bug.
+ * customerAccess.ts goes through scopeAgentIds / currentAgentId, so it is covered too.
+ */
+const assertStaffContext = () => {
+  if (getContext()?.customer) throw new Error('Staff access helpers cannot be used in a customer app request.');
+};
+
 /** The agent the current request is limited to, or null (not an agent). */
-export const currentAgentId = (): Types.ObjectId | null => getContext()?.agentId ?? null;
+export const currentAgentId = (): Types.ObjectId | null => {
+  assertStaffContext();
+  return getContext()?.agentId ?? null;
+};
 
 /** The agent ids whose policies the current agent may see (null: not an agent). */
 export const scopeAgentIds = (): Types.ObjectId[] | null => {
+  assertStaffContext();
   const ctx = getContext();
   if (!ctx?.agentId) return null;
   return ctx.agentIds?.length ? ctx.agentIds : [ctx.agentId];

@@ -71,7 +71,7 @@ test('existing database: the old unique email index is replaced once; customers 
   await db.upgradeTenantDatabase(conn, after);
   await db.upgradeTenantDatabase(conn, meta);
   const versions = (await db.verifyTenantIdentity(conn, { tenantId: tenantId.toString(), environment: 'test' })).migrations.map((m) => m.version);
-  assert.deepEqual(versions, [1, 2, 3]);
+  assert.deepEqual(versions, Array.from({ length: db.TENANT_SCHEMA_VERSION }, (_, i) => i + 1));
 });
 
 test('new database: created at the latest version with the optional-email index', async () => {
@@ -79,7 +79,7 @@ test('new database: created at the latest version with the optional-email index'
   const tenantId = new Types.ObjectId().toString();
   const meta = await db.initializeTenantDatabase(conn, { tenantId, environment: 'test' });
   assert.equal(meta.schemaVersion, db.TENANT_SCHEMA_VERSION);
-  assert.deepEqual(meta.migrations.map((m) => m.version), [1, 2, 3]);
+  assert.deepEqual(meta.migrations.map((m) => m.version), Array.from({ length: db.TENANT_SCHEMA_VERSION }, (_, i) => i + 1));
   assert.deepEqual((await emailIndex(conn))?.partialFilterExpression, { email: { $type: 'string' } });
   const { Customer } = models.modelsFor(conn);
   const by = new Types.ObjectId();

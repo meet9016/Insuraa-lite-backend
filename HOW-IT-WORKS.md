@@ -358,6 +358,52 @@ data; no client database is read.
   `GET /crm/dashboard` (staff: own clients) and `GET /v1/platform/sales-overview` (super admin:
   engagement, follow-ups, per-staff performance over 7 / 30 / 90 days) count recorded data only.
 
+## Insuraa Customer app: customer accounts (Phase 1)
+
+The mobile app for an agency's CUSTOMERS (Flutter, separate repository). Its API is `/api/v1/customer`;
+staff never use it and customers never reach `/v1/app`, `/v1/auth`, `/v1/platform` or `/v1/portal`.
+
+```
+platform DB   customeraccounts       the person: verified email, password (bcrypt 12), sessionVersion, lockout
+              customerlinks          account <-> (agency, that agency's Customer record); one active per pair
+              customerinvitations    staff invitation: hashed link token + code + email OTP, 72 h
+              customerpasswordresets OTP -> one-time reset token
+              sessions (scope 'customer')  the same rotating refresh tokens as staff
+agency DB     customers              unchanged: the account links to it, never copies or overwrites it
+```
+
+- **Activation (invitation only)**: staff with `customers.appInvite` (agents: only customers they can see)
+  invite a customer whose record has a full email (`POST /v1/app/customers/:id/app-invitations`, language
+  en/gu/hi). The email has a link (`CUSTOMER_APP_LINK_BASE/app-invite/<token>`) and a code. The app
+  previews it, asks for a 6-digit email OTP (60 s cooldown, 5 codes, 5 attempts) and creates the account +
+  link in ONE platform transaction. If that email already has an account, the person signs in and links
+  the agency to it (`/auth/invitations/link`): never a second account, never matching by phone or email alone.
+- **Tokens**: 15-minute customer access tokens (`scope: 'customer'`; account-level, or bound to one link
+  with `lid`/`tid`/`cid`) + an opaque refresh token in the JSON body (no cookies). For the customer scope only,
+  replaying the previous refresh token inside the 30-second grace window rotates again (a mobile response
+  can be lost); after the window it is treated as theft and the session ends.
+- **Every agency request** (`customerContext`, `core/middlewares/customerAuth.middleware.ts`) re-checks the
+  session, the link, that agency's lifecycle (available / preparing / expired / suspended / closed) and that the
+  Customer record still exists. One suspended agency answers `AGENCY_UNAVAILABLE` for its own link only.
+- **Fail closed**: `policyAccess` / `customerAccess` helpers throw inside a customer request (they mean "not
+  limited" for staff). Customer modules (`src/modules/customer`) only read their own records (`ownerFilter`).
+- **Staff side**: app access status, revoke invitation, revoke access (`/v1/app/customers/:id/app-access...`).
+  Deleting a customer revokes its link; merging two customers that BOTH use the app is refused
+  (`BOTH_HAVE_APP_ACCESS`), otherwise the link moves to the kept record. Tenant deletion revokes all links.
+- **Read-only agency data (Phase 3)**, `src/modules/customer/customerData.service.ts`: `GET /dashboard`, `/agency`,
+  `/policies` (`?status=&type=&page=&limit=`, effective status), `/policies/:id`,
+  `/policies/:id/documents/:documentId/content` (the policy PDF, `no-store`, `nosniff`, sandboxed), `/renewals`
+  (-30..+90 days, buckets), `/claims` (`?open=`), `/claims/:id` (status timeline only; no decision note or staff
+  names), `/family`, `/family/members/:memberId`. Responses are built from allow-lists (`customerShapes.ts`);
+  staff-only fields (commission, reference by, notes, history, intermediary, created/updated by, internal ids)
+  are never returned. Family: other members' names and relationships only; a member's coverage lists only the
+  customer's OWN policies on which that person is insured. Agents shown: name, work phone, contact email.
+- **Sandbox for app development**: `npm run dev:customer-sandbox` (in-memory DB, seeded, port 5000; emails at
+  `GET /api/dev/outbox?to=<email>`). Tests: `tests/integration/customerIdentity.test.ts`.
+- **Not yet available in production**: an email provider (only `outbox`/`disabled` exist) and an SMS provider. Email
+  goes through the `EmailTransport` interface (`email.service.ts`): a real provider is a new transport class plus
+  an `EMAIL_TRANSPORT` value; invitation and authentication code only call `EmailService.send` and don't change.
+
 ## Folder map (backend `src/`)
 
 ```
@@ -386,7 +432,7 @@ reached through `tenantModels()` (the client's own database). See `CONVENTIONS.m
 | Command | What it checks |
 |---|---|
 | `npm run test:unit` | small pieces: Atlas client guards, provisioning steps, sessions, encryption |
-| `npm run test:integration` | database rules and tenant isolation |
+| `npm run test:integration` | database rules and tenant isolation; `customerIdentity.test.ts`: the customer app's invitations, sessions, multi-agency links and security rules over HTTP; `customerData.test.ts`: the customer app's read-only data (owner-only, staff-only fields hidden, family privacy, PDF headers, IDOR) and the staff app-access API |
 | `npm run test:e2e` | login, roles, invitations, two clients kept apart; `npm run test:crm`: staff access limits, notes, follow-ups, assignment, activity tracking |
 | `npm run test:workflow` | the whole system over HTTP with a mock Atlas (scenarios A–G) |
 | `tests/unit/extraction.test.ts` (in `test:unit`) | AI policy extraction with generated PDFs and a mock OpenAI: 12-page limit on every path, credits, recovery, isolation |

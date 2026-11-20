@@ -9,7 +9,8 @@
  */
 import { Schema, model, Types, Model } from 'mongoose';
 
-export const SESSION_SCOPES = ['tenant', 'platform'] as const;
+// 'customer': Insuraa Customer app sessions (userId is then a CustomerAccount id, not a User id).
+export const SESSION_SCOPES = ['tenant', 'platform', 'customer'] as const;
 export type SessionScope = (typeof SESSION_SCOPES)[number];
 
 export interface ISession {

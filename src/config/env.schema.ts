@@ -173,12 +173,33 @@ const envSchema = z.object({
   // Fixed instance id (default: the machine hostname). Jobs are processed only by the instance holding their file.
   // Saved policy PDFs (permanent): a folder on this server, one subfolder per company. Back it up.
   POLICY_DOCUMENTS_DIR: z.string().trim().min(1).default('storage/policy-documents'),
+  // Insuraa Customer app. Invitation validity in hours (default 3 days, at most 30 days).
+  CUSTOMER_INVITE_TTL_HOURS: int('72', 720).pipe(z.number().min(1, { message: 'must be at least 1' })),
+  // Base of the invitation link emailed to customers (<base>/app-invite/<token>); the app opens it as
+  // an App Link / Universal Link once that HTTPS domain is configured. Default: CLIENT_URL.
+  CUSTOMER_APP_LINK_BASE: z.string().url({ message: 'must be a URL' }).optional(),
+  // Customer document vault: private folder on THIS server (never served statically; back it up),
+  // temporary upload folder (default <OS temp>/insuraa-customer-uploads), limits and deleted-file retention.
+  CUSTOMER_DOCUMENTS_DIR: z.string().trim().min(1).default('storage/customer-documents'),
+  CUSTOMER_UPLOAD_TMP_DIR: z.string().trim().min(1).optional(),
+  CUSTOMER_UPLOAD_MAX_MB: int('10', 50).pipe(z.number().min(1, { message: 'must be at least 1' })),
+  CUSTOMER_VAULT_QUOTA_MB: int('500', 10000).pipe(z.number().min(1, { message: 'must be at least 1' })),
+  VAULT_DELETE_RETENTION_DAYS: int('30', 3650),
+  // Malware scanning of uploads: clamav (clamd INSTREAM) or dev_skip (development/test only).
+  MALWARE_SCAN_MODE: z.enum(['clamav', 'dev_skip']).optional(),
+  CLAMAV_HOST: z.string().trim().min(1).default('127.0.0.1'),
+  CLAMAV_PORT: int('3310', 65535),
+  // Push notifications: outbox (development: kept in memory, readable at /api/dev/push) or disabled.
+  // A real provider (e.g. FCM) needs its credentials and a transport class (not configured yet).
+  PUSH_TRANSPORT: z.enum(['outbox', 'disabled']).optional(),
   EXTRACTION_NODE_ID: z.string().regex(/^[A-Za-z0-9._-]{1,64}$/, { message: 'may only use letters, digits, . _ - (max 64)' }).optional(),
 });
 
 type RawEnv = z.infer<typeof envSchema>;
 
-export type Env = Omit<RawEnv, 'APP_ENV' | 'PLATFORM_MONGODB_URI' | 'ATLAS_TENANT_ACCESS_CIDRS' | 'SMS_PROVIDER' | 'GST_VERIFICATION_PROVIDER' | 'AI_EXTRACTION_ENABLED' | 'OPENAI_BASE_URL'> & {
+export type Env = Omit<RawEnv, 'APP_ENV' | 'PLATFORM_MONGODB_URI' | 'ATLAS_TENANT_ACCESS_CIDRS' | 'SMS_PROVIDER' | 'GST_VERIFICATION_PROVIDER' | 'AI_EXTRACTION_ENABLED' | 'OPENAI_BASE_URL' | 'MALWARE_SCAN_MODE' | 'PUSH_TRANSPORT'> & {
+  MALWARE_SCAN_MODE: 'clamav' | 'dev_skip';
+  PUSH_TRANSPORT: 'outbox' | 'disabled';
   AI_EXTRACTION_ENABLED: boolean;
   OPENAI_BASE_URL: string;
   APP_ENV: AppEnv;
@@ -351,6 +372,10 @@ export const parseEnv = (source: Record<string, string | undefined>): ParseEnvRe
   const gstProvider = data.GST_VERIFICATION_PROVIDER ?? (appEnv === 'production' ? 'disabled' : 'dev-accept');
   if (appEnv === 'production' && smsProvider === 'outbox') add('SMS_PROVIDER', 'outbox is for development only and is refused when APP_ENV=production');
   if (appEnv === 'production' && gstProvider === 'dev-accept') add('GST_VERIFICATION_PROVIDER', 'dev-accept is for development only and is refused when APP_ENV=production');
+  const scanMode = data.MALWARE_SCAN_MODE ?? (appEnv === 'production' ? 'clamav' : 'dev_skip');
+  if (appEnv === 'production' && scanMode === 'dev_skip') add('MALWARE_SCAN_MODE', 'dev_skip is for development only: production must scan customer uploads (clamav)');
+  const pushTransport = data.PUSH_TRANSPORT ?? (appEnv === 'production' ? 'disabled' : 'outbox');
+  if (appEnv === 'production' && pushTransport === 'outbox') add('PUSH_TRANSPORT', 'outbox is for development only and is refused when APP_ENV=production');
 
   // AI extraction. In tests the OpenAI address must be local, so no test can ever reach the real API.
   const aiEnabled = data.AI_EXTRACTION_ENABLED !== undefined ? data.AI_EXTRACTION_ENABLED === 'true' : appEnv !== 'production';
@@ -380,6 +405,8 @@ export const parseEnv = (source: Record<string, string | undefined>): ParseEnvRe
       ATLAS_TENANT_ACCESS_CIDRS: cidrs,
       SMS_PROVIDER: smsProvider,
       GST_VERIFICATION_PROVIDER: gstProvider,
+      MALWARE_SCAN_MODE: scanMode,
+      PUSH_TRANSPORT: pushTransport,
       AI_EXTRACTION_ENABLED: aiEnabled,
       OPENAI_BASE_URL: openaiBaseUrl.replace(/\/+$/, ''),
     },

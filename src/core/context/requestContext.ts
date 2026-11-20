@@ -28,6 +28,12 @@ export interface RequestContext {
   agentId?: Types.ObjectId;
   /** Agents: the agent ids whose policies they may see (themselves + their sub-agents with policies.team). */
   agentIds?: Types.ObjectId[];
+  /**
+   * Customer app requests (customerContext): the signed-in customer account, the agency's Customer
+   * record it is linked to, and the link. Staff access helpers (policyAccess, customerAccess) refuse
+   * to run when this is set, so customer code can never inherit a staff "not limited" scope.
+   */
+  customer?: { accountId: Types.ObjectId; customerId: Types.ObjectId; linkId: Types.ObjectId };
 }
 
 const storage = new AsyncLocalStorage<RequestContext>();

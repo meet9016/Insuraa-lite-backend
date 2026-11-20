@@ -19,6 +19,7 @@
  * There is no tenantId parameter on purpose: the context decides.
  */
 import { Types } from 'mongoose';
+import { env } from '../../../config/env.js';
 import { ApiError } from '../../../core/http/apiError.js';
 import { getTenantId } from '../../../core/context/requestContext.js';
 import { tenantModels } from '../../../core/db/tenantModels.js';
@@ -32,6 +33,8 @@ import { ICustomer } from './customer.model.js';
 import { CreateCustomerInput, UpdateCustomerInput, ListCustomersQuery } from './customer.validation.js';
 import { assertCustomerAccess, customerScope, newOwner, ownsCustomer } from './customerAccess.js';
 import { findDuplicates } from './customerMatch.js';
+import * as CustomerLinkService from '../../platform/customerAccounts/customerLink.service.js';
+import * as CustomerInvitationService from '../../platform/customerAccounts/customerInvitation.service.js';
 
 const assertId = (id: string) => {
   if (!Types.ObjectId.isValid(id)) throw ApiError.badRequest('Invalid customer id.');
@@ -138,6 +141,14 @@ export const remove = async (id: string): Promise<void> => {
   const deleted = await Customer.findByIdAndDelete(id);
   if (!deleted) throw ApiError.notFound('Customer not found');
   await TenantService.releaseQuota(deleted.tenantId, 'customers');
+  // Insuraa Customer app: the record is gone, so its app link and pending invitations stop working.
+  await CustomerLinkService.revokeForCustomer(deleted.tenantId, deleted._id, 'CUSTOMER_DELETED', { kind: 'system' });
+  await CustomerInvitationService.revokePendingFor({ tenantId: deleted.tenantId, customerId: deleted._id });
+  // Their document vault: soft-deleted (files purged after the retention period), every share revoked.
+  const { VaultDocument, DocumentGrant } = tenantModels();
+  const now = new Date();
+  await VaultDocument.updateMany({ ownerCustomerId: deleted._id, status: 'active' }, { $set: { status: 'deleted', deletedAt: now, purgeAfter: new Date(now.getTime() + env.VAULT_DELETE_RETENTION_DAYS * 86_400_000) } });
+  await DocumentGrant.updateMany({ ownerCustomerId: deleted._id, status: 'active' }, { $set: { status: 'revoked', revokedAt: now, revokedBy: { kind: 'system', name: 'Customer deleted' } } });
 };
 
 /** Possible duplicates of an existing customer, or of details being entered (before saving). */
@@ -151,8 +162,9 @@ export const duplicatesOf = async (id: string) => {
 export const checkDuplicates = (input: { name?: string; phone?: string; email?: string; dateOfBirth?: string }) => findDuplicates(input);
 
 /**
- * Merges customer `id` into `intoId` (confirmed by the user): policies, claims, family memberships
- * and portal links move to the kept customer; empty details of the kept customer are filled from
+ * Merges customer `id` into `intoId` (confirmed by the user): policies, claims, family memberships,
+ * portal links and an Insuraa Customer app link move to the kept customer (refused when BOTH have an
+ * app link: BOTH_HAVE_APP_ACCESS); empty details of the kept customer are filled from
  * the merged one; the merged customer is deleted (its customer slot is given back).
  */
 export const merge = async (id: string, intoId: string, actorId: Types.ObjectId) => {
@@ -164,6 +176,11 @@ export const merge = async (id: string, intoId: string, actorId: Types.ObjectId)
   if (!from || !into) throw ApiError.notFound('Customer not found');
   const tenantId = getTenantId()!;
   const fromId = from._id;
+  // Insuraa Customer app (roadmap Q6): never merge two app accounts (or their vaults) implicitly.
+  const [fromLink, intoLink] = await Promise.all([CustomerLinkService.activeFor(tenantId, fromId), CustomerLinkService.activeFor(tenantId, into._id)]);
+  if (fromLink && intoLink) {
+    throw ApiError.conflict('Both customers use the Insuraa Customer app. Revoke the app access of one of them before merging.', 'BOTH_HAVE_APP_ACCESS');
+  }
   // Policies and claims keep their customer as immutable on the model (Mongoose would silently skip
   // it); a confirmed merge is the one deliberate exception, written directly and recorded.
   const policies = await Policy.collection.updateMany(
@@ -189,6 +206,9 @@ export const merge = async (id: string, intoId: string, actorId: Types.ObjectId)
   if (email && !into.email) into.email = email;
   await into.save();
   await TenantService.releaseQuota(tenantId, 'customers');
+  // The merged-away record's app link (if any) moves to the kept record: same person, same account.
+  if (fromLink) await CustomerLinkService.moveOnMerge(fromLink, into._id, actorId);
+  await CustomerInvitationService.revokePendingFor({ tenantId, customerId: fromId }, actorId);
   await audit(actorId, 'merged', into._id, { mergedId: fromId.toString(), mergedName: from.name, policies: policies.modifiedCount, claims: claims.modifiedCount, families: groups.length });
   return { kept: (await attachUsers([into.toJSON() as ICustomer], ['createdBy']))[0], moved: { policies: policies.modifiedCount, claims: claims.modifiedCount, families: groups.length } };
 };

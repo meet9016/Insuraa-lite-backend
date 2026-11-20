@@ -12,6 +12,7 @@ import { env } from './config/env.js';
 import { connectDatabase, disconnectDatabase } from './config/database.js';
 import { Server } from 'http';
 import { startLifecycleJob } from './jobs/lifecycle.job.js';
+import { startCustomerVaultJob } from './jobs/customerVault.job.js';
 import { provisioningWorker } from './jobs/provisioning.worker.js';
 import { setProvisioningNudge } from './modules/platform/atlas/provisioning.service.js';
 import { tenantConnections } from './core/db/tenantConnections.js';
@@ -32,6 +33,7 @@ const startServer = async (): Promise<void> => {
   if (env.RUN_JOBS) {
     setProvisioningNudge(() => provisioningWorker.nudge());
     await provisioningWorker.start();
+    startCustomerVaultJob();
   }
 
   await extractionWorker().start();

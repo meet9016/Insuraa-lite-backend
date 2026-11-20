@@ -75,7 +75,20 @@ export const rotate = async (refreshToken: string | undefined, scope: SessionSco
   if (!session || session.scope !== scope || session.revokedAt || session.expiresAt <= now) throw invalid();
 
   if (session.prevTokenHash === presented && session.rotatedAt && now.getTime() - session.rotatedAt.getTime() <= env.SESSION_ROTATION_GRACE_MS) {
-    return { session, newToken: null };
+    // Browsers: the cookie already holds the newer token, so nothing new is issued.
+    if (scope !== 'customer') return { session, newToken: null };
+    // Mobile app: the response carrying the newer token may have been lost (network drop), so a
+    // retry with the previous token inside the grace window rotates again. The grace window still
+    // counts from the FIRST rotation (rotatedAt is kept), so replays can't extend it; a replay after
+    // it is treated as theft below. The app refreshes one request at a time.
+    const regranted = `${sid}.${newSecret()}`;
+    const again = await Session.findOneAndUpdate(
+      { _id: sid, scope, prevTokenHash: presented, rotatedAt: session.rotatedAt, revokedAt: null, expiresAt: { $gt: now } },
+      { $set: { tokenHash: hashToken(regranted), lastUsedAt: now } },
+      { returnDocument: 'after' }
+    ).lean();
+    if (again) return { session: again, newToken: regranted };
+    throw invalid();
   }
 
   // An old token was presented again after the grace window: assume it was stolen.
@@ -108,27 +121,31 @@ export const peek = async (refreshToken: string | undefined, scope: SessionScope
   return session.prevTokenHash === presented && recent ? session : null;
 };
 
-export const isActive = async (sessionId: string | undefined, userId: Types.ObjectId): Promise<boolean> => {
+// `scope` (optional on the functions below): customer app callers always pass 'customer', so customer
+// sessions and staff sessions are never mixed up even though their owners live in different collections.
+const scoped = (scope?: SessionScope) => (scope ? { scope } : {});
+
+export const isActive = async (sessionId: string | undefined, userId: Types.ObjectId, scope?: SessionScope): Promise<boolean> => {
   if (!sessionId || !Types.ObjectId.isValid(sessionId)) return false;
-  return Boolean(await Session.exists({ _id: sessionId, userId, revokedAt: null, expiresAt: { $gt: new Date() } }));
+  return Boolean(await Session.exists({ _id: sessionId, userId, ...scoped(scope), revokedAt: null, expiresAt: { $gt: new Date() } }));
 };
 
-export const revoke = async (sessionId: Types.ObjectId | string, userId: Types.ObjectId | string, reason = 'LOGOUT'): Promise<boolean> => {
-  const result = await Session.updateOne({ _id: sessionId, userId, revokedAt: null }, { $set: { revokedAt: new Date(), revokedReason: reason } });
+export const revoke = async (sessionId: Types.ObjectId | string, userId: Types.ObjectId | string, reason = 'LOGOUT', scope?: SessionScope): Promise<boolean> => {
+  const result = await Session.updateOne({ _id: sessionId, userId, ...scoped(scope), revokedAt: null }, { $set: { revokedAt: new Date(), revokedReason: reason } });
   return result.modifiedCount === 1;
 };
 
 /** Revokes every active session of the user (optionally keeping one, e.g. the current device). */
-export const revokeAll = async (userId: Types.ObjectId | string, reason: string, exceptSessionId?: string): Promise<number> => {
-  const filter: Record<string, unknown> = { userId, revokedAt: null };
+export const revokeAll = async (userId: Types.ObjectId | string, reason: string, exceptSessionId?: string, scope?: SessionScope): Promise<number> => {
+  const filter: Record<string, unknown> = { userId, ...scoped(scope), revokedAt: null };
   if (exceptSessionId && Types.ObjectId.isValid(exceptSessionId)) filter._id = { $ne: new Types.ObjectId(exceptSessionId) };
   const result = await Session.updateMany(filter, { $set: { revokedAt: new Date(), revokedReason: reason } });
   return result.modifiedCount;
 };
 
 /** Active sessions for "your devices"; never includes token hashes. */
-export const listActive = async (userId: Types.ObjectId | string, currentSessionId?: string) => {
-  const rows = await Session.find({ userId, revokedAt: null, expiresAt: { $gt: new Date() } })
+export const listActive = async (userId: Types.ObjectId | string, currentSessionId?: string, scope?: SessionScope) => {
+  const rows = await Session.find({ userId, ...scoped(scope), revokedAt: null, expiresAt: { $gt: new Date() } })
     .select('scope createdAt lastUsedAt expiresAt userAgent ip')
     .sort({ lastUsedAt: -1 })
     .lean();
