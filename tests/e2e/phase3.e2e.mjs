@@ -7,7 +7,7 @@
  *   - agents: own customers and families only; guessed ids, other agents and other companies refused;
  *     no uploads, no policy creation, no reassignment, no billing
  *   - Customer Book figures and directory over HTTP
- *   - customer portal: public PIN login, own policies only, lockout, revoke; portal session refused
+ *   - the retired PIN customer portal: no link can be created or opened (customers use the app)
  *     on the app routes
  * Prints PASS/FAIL per check and exits non-zero on any failure.
  */
@@ -162,23 +162,9 @@ try {
   const agentBook = (await call('GET', '/v1/app/customers/book?search=P3-2', { token: sub1Tok })).json;
   check("searching another agent's policy number finds nothing", agentBook.meta?.total === 0);
 
-  // ---- customer portal ----
-  const link = await call('POST', `/v1/app/customers/${father._id}/portal-links`, { token: sub2Tok, body: { pin: '2468' } });
-  check('an agent creates a portal link for their customer (link and PIN shown once)', link.status === 201 && link.json.data?.pin === '2468' && /\/portal\//.test(link.json.data.url));
-  const token = link.json.data.url.split('/portal/')[1];
-  check("sub-agent 1 can't create a link for that customer (404)", (await call('POST', `/v1/app/customers/${father._id}/portal-links`, { token: sub1Tok, body: {} })).status === 404);
-  const wrong = await call('POST', '/v1/portal/session', { body: { token, pin: '0000' } });
-  check('wrong PIN refused (401)', wrong.status === 401 && wrong.json.code === 'PORTAL_WRONG_PIN');
-  const session = await call('POST', '/v1/portal/session', { body: { token, pin: '2468' } });
-  check('right PIN opens the portal', session.status === 200 && !!session.json.data?.sessionToken);
-  const me = await call('GET', '/v1/portal/me', { headers: { Authorization: `Bearer ${session.json.data.sessionToken}` } });
-  check('the portal shows only this customer’s policies', JSON.stringify(me.json.data?.policies?.map((p) => p.policyNumber)) === JSON.stringify(['P3-2']), JSON.stringify(me.json.data));
-  check('the portal never shows the full mobile number', !JSON.stringify(me.json.data).includes('9876549901'));
-  const appWithPortal = await fetch(`${base}/v1/app/customers`, { headers: { Authorization: `Bearer ${session.json.data.sessionToken}` } });
-  check('a portal session is refused on the app routes', appWithPortal.status === 401 || appWithPortal.status === 403, String(appWithPortal.status));
-  await call('POST', `/v1/app/customers/portal-links/${link.json.data.link._id}/revoke`, { token: owner1 });
-  check('after revoking, the link no longer opens', (await call('POST', '/v1/portal/session', { body: { token, pin: '2468' } })).status === 404);
-  check('…and an open session ends', (await call('GET', '/v1/portal/me', { headers: { Authorization: `Bearer ${session.json.data.sessionToken}` } })).status === 404);
+  // ---- the retired customer portal (customers use the Insuraa customer app) ----
+  check('portal links can no longer be created (404)', (await call('POST', `/v1/app/customers/${father._id}/portal-links`, { token: sub2Tok, body: { pin: '2468' } })).status === 404);
+  check('the public portal no longer answers (404)', (await call('POST', '/v1/portal/session', { body: { token: 'x'.repeat(40), pin: '2468' } })).status === 404);
 } catch (error) {
   failures++;
   console.error(error);

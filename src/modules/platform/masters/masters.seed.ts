@@ -72,6 +72,9 @@ const TYPES: TypeSeed[] = [
   { code: 'PersonalAccident', name: 'Personal Accident', description: 'Accidental death and disability cover.', formType: 'Other', category: 'Personal Accident', subTypeField: null, aliases: ['PA', 'Accident Insurance'], sortOrder: 40, subTypes: [] },
   { code: 'Travel', name: 'Travel Insurance', description: 'Domestic and international travel.', formType: 'Travel', category: null, subTypeField: null, aliases: [], sortOrder: 50, subTypes: [] },
   { code: 'Home', name: 'Home Insurance', description: 'Building and contents.', formType: 'Home', category: null, subTypeField: null, aliases: ['Householder'], sortOrder: 60, subTypes: [] },
+  // Fire and Marine have their own entries so clients can pick them directly (built on the Other form).
+  { code: 'Fire', name: 'Fire Insurance', description: 'Shops, offices, factories and buildings against fire.', formType: 'Other', category: 'Fire', subTypeField: null, aliases: ['Fire and Special Perils', 'Standard Fire', 'Shopkeeper'], sortOrder: 64, subTypes: [] },
+  { code: 'Marine', name: 'Marine Insurance', description: 'Goods in transit by sea, road, rail or air.', formType: 'Other', category: 'Marine', subTypeField: null, aliases: ['Marine Cargo', 'Transit Insurance'], sortOrder: 66, subTypes: [] },
   { code: 'Commercial', name: 'Commercial Insurance', description: 'Business, fire, marine and liability covers.', formType: 'Commercial', category: null, subTypeField: null, aliases: ['SME Insurance'], sortOrder: 70, subTypes: [] },
   { code: 'Other', name: 'Other Insurance', description: 'Anything else (fire, marine, cyber, ...).', formType: 'Other', category: null, subTypeField: 'policy_category', aliases: [], sortOrder: 90,
     subTypes: ['Fire', 'Marine', 'Burglary', 'Liability', 'Engineering', 'Crop', 'Cyber', 'Other'].map((c) => sub(c, c)) },

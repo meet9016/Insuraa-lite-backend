@@ -33,6 +33,7 @@ import { ICustomer } from './customer.model.js';
 import { CreateCustomerInput, UpdateCustomerInput, ListCustomersQuery } from './customer.validation.js';
 import { assertCustomerAccess, customerScope, newOwner, ownsCustomer } from './customerAccess.js';
 import { findDuplicates } from './customerMatch.js';
+import { findAgentEntry } from '../agents/agent.directory.js';
 import * as CustomerLinkService from '../../platform/customerAccounts/customerLink.service.js';
 import * as CustomerInvitationService from '../../platform/customerAccounts/customerInvitation.service.js';
 
@@ -43,8 +44,24 @@ const assertId = (id: string) => {
 const audit = (actor: Types.ObjectId, action: string, id: Types.ObjectId, metadata: Record<string, unknown> = {}) =>
   AuditService.record({ actor: { kind: 'user', id: actor.toString() }, action: `tenant.customer.${action}`, resourceType: 'Customer', resourceId: id.toString(), metadata: { tenantId: getTenantId()?.toString(), ...metadata } });
 
-export const create = async (input: CreateCustomerInput, userId: Types.ObjectId): Promise<ICustomer> => {
+/** The agent staff chose as the customer's owner: an active agent of this company (null: the company). */
+const chosenOwner = async (agentId: string | null | undefined): Promise<Types.ObjectId | null | undefined> => {
+  if (agentId === undefined) return undefined;
+  if (agentId === null) return null;
+  if (currentAgentId()) throw ApiError.forbidden('Only your company can choose the agent of a customer.', 'CUSTOMER_FIELD_LOCKED');
+  const agent = await findAgentEntry(new Types.ObjectId(agentId));
+  if (!agent) throw ApiError.badRequest('That agent was not found.', 'AGENT_NOT_FOUND');
+  if (agent.status !== 'active') throw ApiError.badRequest(`${agent.name} is inactive; choose an active agent.`, 'AGENT_INACTIVE');
+  return agent.id;
+};
+
+/** Only the last 4 digits of an Aadhaar number are kept ('' removes them). */
+const aadhaarFields = (aadhaar?: string) => (aadhaar === undefined ? {} : { aadhaarLast4: aadhaar ? aadhaar.slice(-4) : null });
+
+export const create = async (rawInput: CreateCustomerInput, userId: Types.ObjectId): Promise<ICustomer> => {
   const { Customer } = tenantModels();
+  const { agentId, aadhaar, ...input } = rawInput;
+  const chosen = await chosenOwner(agentId);
   const email = input.email ? input.email.toLowerCase() : undefined;
   if (email && (await Customer.exists({ email }))) throw ApiError.conflict('Customer with this email already exists.');
   if (input.pan && (await Customer.exists({ pan: input.pan }))) throw ApiError.conflict('Another customer already has this PAN.', 'DUPLICATE_PAN');
@@ -56,7 +73,8 @@ export const create = async (input: CreateCustomerInput, userId: Types.ObjectId)
       ...input,
       email,
       dateOfBirth: input.dateOfBirth ? new Date(input.dateOfBirth) : undefined,
-      ownerAgentId: newOwner(),
+      ...aadhaarFields(aadhaar),
+      ownerAgentId: newOwner() ?? chosen ?? null,
       createdBy: userId,
     });
     await audit(userId, 'created', customer._id, { byAgent: !!newOwner() });
@@ -105,8 +123,10 @@ export const update = async (id: string, input: UpdateCustomerInput, actorId?: T
     const locked = AGENT_NOT_OWNER_LOCKED.filter((k) => (input as Record<string, unknown>)[k] !== undefined && (input as Record<string, unknown>)[k] !== (current as unknown as Record<string, unknown>)[k]);
     if (locked.length) throw ApiError.forbidden("This customer belongs to your company; you can update contact details but not the name. Ask your company to change it.", 'CUSTOMER_FIELD_LOCKED');
   }
-  const { email: _email, ...rest } = input;
-  const update: Record<string, unknown> = { ...rest };
+  const { email: _email, agentId, aadhaar, ...rest } = input;
+  const update: Record<string, unknown> = { ...rest, ...aadhaarFields(aadhaar) };
+  const chosen = await chosenOwner(agentId);
+  if (chosen !== undefined) update.ownerAgentId = chosen;
   const unset: Record<string, ''> = {};
   if (input.email === '') unset.email = '';
   if (input.email) {

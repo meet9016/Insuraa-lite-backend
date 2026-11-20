@@ -38,11 +38,25 @@ export interface ICustomer {
   ownerAgentId?: Types.ObjectId | null;
   dateOfBirth?: Date;
   gender?: 'Male' | 'Female' | 'Other';
+  /** Individual (a person) or Corporate (a company); older records are Individual. */
+  customerType?: 'Individual' | 'Corporate';
+  firstName?: string;
+  middleName?: string;
+  lastName?: string;
+  companyName?: string;
+  source?: string;
+  height?: string;
+  weightKg?: number | null;
+  maritalStatus?: 'Single' | 'Married' | 'Divorced' | 'Widowed';
+  education?: string;
+  /** Last 4 digits of the Aadhaar number (the full number is never stored). */
+  aadhaarLast4?: string | null;
   address?: {
     street?: string;
     city?: string;
     state?: string;
     zipCode?: string;
+    country?: string;
   };
   status: 'Lead' | 'Active' | 'Inactive';
   notes?: string;
@@ -69,11 +83,23 @@ export const customerSchema = new Schema<ICustomer>(
     ownerAgentId: { type: Schema.Types.ObjectId, default: null },
     dateOfBirth: Date,
     gender: { type: String, enum: ['Male', 'Female', 'Other'] },
+    customerType: { type: String, enum: ['Individual', 'Corporate'], default: 'Individual' },
+    firstName: { type: String, trim: true },
+    middleName: { type: String, trim: true },
+    lastName: { type: String, trim: true },
+    companyName: { type: String, trim: true },
+    source: { type: String, trim: true },
+    height: { type: String, trim: true },
+    weightKg: { type: Number, default: null },
+    maritalStatus: { type: String, enum: ['Single', 'Married', 'Divorced', 'Widowed'] },
+    education: { type: String, trim: true },
+    aadhaarLast4: { type: String, default: null },
     address: {
       street: { type: String, trim: true },
       city: { type: String, trim: true },
       state: { type: String, trim: true },
       zipCode: { type: String, trim: true },
+      country: { type: String, trim: true },
     },
     status: { type: String, enum: ['Lead', 'Active', 'Inactive'], default: 'Active' },
     notes: { type: String, trim: true },

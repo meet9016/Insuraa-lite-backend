@@ -6,6 +6,7 @@ import { Request, Response } from 'express';
 import { Readable } from 'node:stream';
 import { ApiResponse } from '../../core/http/apiResponse.js';
 import { ApiError } from '../../core/http/apiError.js';
+import { VALIDATION_MESSAGE, toFieldErrors } from '../../core/middlewares/validate.middleware.js';
 import { validatedQuery } from '../../core/http/validatedRequest.js';
 import * as Vault from '../tenant/vault/vault.service.js';
 import { discardUpload } from '../tenant/vault/vault.storage.js';
@@ -34,7 +35,7 @@ export const sendFile = (res: Response, file: { stream: Readable; mimeType: stri
 /** Multipart text fields are validated here (after Multer), with the same strictness as JSON bodies. */
 const uploadMeta = (req: Request) => {
   const parsed = uploadFields.safeParse(req.body ?? {});
-  if (!parsed.success) throw new ApiError(400, 'Validation Failed', parsed.error.issues.map((i) => ({ field: i.path.join('.'), message: i.message })));
+  if (!parsed.success) throw new ApiError(400, VALIDATION_MESSAGE, toFieldErrors(parsed.error.issues), 'VALIDATION_FAILED');
   return { ...parsed.data, expiryDate: parsed.data.expiryDate || null, relatedPolicyId: parsed.data.relatedPolicyId || null };
 };
 

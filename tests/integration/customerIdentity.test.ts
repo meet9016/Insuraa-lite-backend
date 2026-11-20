@@ -285,7 +285,6 @@ test('customer tokens are refused by staff, platform and portal routes', async (
     ['GET', '/v1/auth/sessions'],
     ['GET', '/v1/platform/tenants'],
     ['GET', '/v1/platform/auth/me'],
-    ['GET', '/v1/portal/me'],
   ] as const) {
     const r = await call(method, path, { token: t, headers: { 'X-Tenant-Id': A.tenant._id.toString() } });
     assert.ok(r.status === 401 || r.status === 403, `${path} answered ${r.status}`);
@@ -579,19 +578,15 @@ test('deleting the agency customer record revokes its link', async () => {
 
 // ---------- existing auth keeps working ----------
 
-test('existing staff login, staff sessions and the PIN customer portal keep working', async () => {
+test('existing staff login and staff sessions keep working; the retired PIN portal is gone', async () => {
   const login = await call('POST', '/v1/auth/login', { body: { email: A.ownerEmail, password: 'password123' } });
   assert.equal(login.status, 200);
   assert.equal(login.json.data.next, 'app');
   const custs = await call('GET', '/v1/app/customers', { token: login.json.data.tokens.accessToken, staff: true });
   assert.equal(custs.status, 200);
+  // Customers use the customer app now: no portal link can be made or opened.
   const link = await call('POST', `/v1/app/customers/${cA1}/portal-links`, { token: login.json.data.tokens.accessToken, staff: true, body: { pin: '4321' } });
-  assert.equal(link.status, 201, JSON.stringify(link.json));
-  const portalToken = String(link.json.data.url).split('/portal/')[1];
-  const session = await call('POST', '/v1/portal/session', { body: { token: portalToken, pin: '4321' } });
-  assert.equal(session.status, 200);
-  const view = await call('GET', '/v1/portal/me', { token: session.json.data.sessionToken });
-  assert.equal(view.status, 200);
-  // A portal session token is not a customer app token either.
-  assert.equal((await call('GET', '/v1/customer/me', { token: session.json.data.sessionToken })).status, 403);
+  assert.equal(link.status, 404, JSON.stringify(link.json));
+  assert.equal((await call('POST', '/v1/portal/session', { body: { token: 'x'.repeat(40), pin: '4321' } })).status, 404);
+  assert.equal((await call('GET', '/v1/portal/me', {})).status, 404);
 });

@@ -5,9 +5,15 @@
  */
 import { z } from 'zod';
 import { objectId } from '../../../core/validation/common.js';
+import { parseMobile } from '../../../core/validation/contact.js';
 import { EMPLOYMENT_STATUSES } from '../staff/staffProfile.model.js';
 
-const mobile = z.string().trim().regex(/^[0-9+\-\s]{0,20}$/, 'Enter a valid mobile number');
+/** Empty, or a 10-digit Indian mobile (starts 6-9; +91 / 0 and spaces or dashes allowed), stored as the 10 digits. */
+const mobile = z
+  .string()
+  .trim()
+  .transform((v) => (v ? parseMobile(v)?.digits ?? v : ''))
+  .refine((v) => v === '' || /^[6-9]\d{9}$/.test(v), 'Enter a valid 10-digit mobile number');
 const email = z.string().trim().toLowerCase().email('Enter a valid email').max(120).or(z.literal(''));
 
 const profileFields = {

@@ -7,8 +7,29 @@ import { z } from 'zod';
 /** Optional email: a valid address, or empty / left out (policy PDFs often mask it). */
 const optionalEmail = z.union([z.string().trim().toLowerCase().email('Enter a valid email or leave it empty'), z.literal('')]).optional();
 
+const optText = (max: number) => z.string().trim().max(max).optional();
+
+export const CUSTOMER_TYPES = ['Individual', 'Corporate'] as const;
+export const MARITAL_STATUSES = ['Single', 'Married', 'Divorced', 'Widowed'] as const;
+
 export const createCustomerSchema = z.object({
+  /** Shown name: the person's full name, or the company name for a corporate customer. */
   name: z.string().min(2, 'Name must be at least 2 characters'),
+  customerType: z.enum(CUSTOMER_TYPES).optional(),
+  firstName: optText(80),
+  middleName: optText(80),
+  lastName: optText(80),
+  companyName: optText(150),
+  /** How the customer came to the agency (walk-in, reference, ...). */
+  source: optText(60),
+  height: optText(20),
+  weightKg: z.number().min(1).max(400).nullable().optional(),
+  maritalStatus: z.enum(MARITAL_STATUSES).optional(),
+  education: optText(60),
+  /** Aadhaar: 12 digits; only the last 4 are kept (aadhaarLast4). */
+  aadhaar: z.string().trim().regex(/^(\d{12})?$/, 'Enter the 12-digit Aadhaar number').optional(),
+  /** Staff only: the agent this customer belongs to (null: the company). */
+  agentId: z.string().regex(/^[a-f0-9]{24}$/i, 'Invalid agent').nullable().optional(),
   email: optionalEmail.transform((v) => v || undefined),
   phone: z.string().min(7, 'Phone number must be at least 7 digits'),
   /** PAN (optional): 5 letters, 4 digits, 1 letter; an empty value removes it on update. */
@@ -27,6 +48,7 @@ export const createCustomerSchema = z.object({
       city: z.string().optional(),
       state: z.string().optional(),
       zipCode: z.string().optional(),
+      country: z.string().optional(),
     })
     .optional(),
   status: z.enum(['Lead', 'Active', 'Inactive']).default('Active'),

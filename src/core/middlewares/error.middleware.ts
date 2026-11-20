@@ -32,24 +32,27 @@ export const errorHandler: ErrorRequestHandler = (err: Error | ApiError, req: Re
     code = err.code;
   } else if (errObj.name === 'CastError') {
     statusCode = 400;
-    message = 'Invalid id or value.';
+    message = 'This link or value is not valid.';
   } else if (errObj.code === 11000) {
     statusCode = 409;
-    const field = Object.keys((errObj.keyPattern as Record<string, unknown>) || {}).filter((k) => k !== 'tenantId')[0] || 'field';
-    message = production ? 'This record already exists.' : `Duplicate value entered for ${field}. Please use another value.`;
+    // Same wording in every environment (the raw index name is for the server log only).
+    const field = Object.keys((errObj.keyPattern as Record<string, unknown>) || {}).filter((k) => k !== 'tenantId')[0];
+    const label = field ? field.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase() : '';
+    message = label && !production ? `Another record already uses this ${label}. Please use a different one.` : 'This record already exists.';
     code = 'DUPLICATE';
   } else if (errObj.name === 'ValidationError') {
     statusCode = 400;
-    message = production ? 'Some fields are invalid.' : err.message;
+    message = 'Some details are missing or invalid.';
+    code = 'VALIDATION_FAILED';
   } else if (err.name === 'JsonWebTokenError') {
     statusCode = 401;
-    message = 'Invalid authentication token';
+    message = 'Your session is not valid. Please sign in again.';
   } else if (err.name === 'TokenExpiredError') {
     statusCode = 401;
-    message = 'Authentication token expired';
+    message = 'Your session has expired. Please sign in again.';
   } else if ((errObj.type as string) === 'entity.parse.failed') {
     statusCode = 400;
-    message = 'Malformed JSON body.';
+    message = 'The request could not be read. Please try again.';
   } else if (!production && err instanceof Error) {
     message = err.message;
   }
@@ -60,7 +63,8 @@ export const errorHandler: ErrorRequestHandler = (err: Error | ApiError, req: Re
     if (!production && err.stack) console.error(err.stack.split('\n').slice(1, 6).join('\n'));
     if (production && !(err instanceof ApiError && err.statusCode === 503)) message = GENERIC_500;
   } else if (env.NODE_ENV === 'development' && statusCode !== 404) {
-    console.warn(`[Warn] [${statusCode}] ${message}`);
+    // The raw error text (e.g. a Mongoose validation detail) stays in the developer's terminal.
+    console.warn(`[Warn] [${statusCode}] ${message}${err.message && err.message !== message ? ` (${err.message})` : ''}`);
   }
 
   res.status(statusCode).json({

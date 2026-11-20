@@ -167,15 +167,21 @@ export const createTenantShell = async (input: { companyName: string; phone?: st
 const creditSplit = (a?: { assigned: number | null; used: number; allocated?: number; agentUsed?: number }) => {
   const allocated = a?.allocated ?? 0;
   const reserved = Math.max(0, allocated - (a?.agentUsed ?? 0));
-  return { allocated, unallocated: !a ? 0 : a.assigned === null ? null : Math.max(0, a.assigned - a.used - reserved) };
+  // Older documents may lack `used` (or `assigned`); treat a missing number as 0, never NaN.
+  return { allocated, unallocated: !a ? 0 : a.assigned === null ? null : Math.max(0, (a.assigned ?? 0) - (a.used ?? 0) - reserved) };
 };
 
 /** Safe shape for the frontend. Infrastructure details are reduced to the workspace state. */
 export const toPublic = (tenant: ITenant) => {
   const lc = lifecycleOf(tenant);
   const e = tenant.entitlements;
-  const allowance = (a?: { assigned: number | null; used: number }) =>
-    a ? { assigned: a.assigned, used: a.used, remaining: a.assigned === null ? null : Math.max(0, a.assigned - a.used) } : { assigned: 0, used: 0, remaining: 0 };
+  // Older documents may lack `used` (or `assigned`): fill them so the API always sends numbers.
+  const allowance = (a?: { assigned: number | null; used: number }) => {
+    if (!a) return { assigned: 0, used: 0, remaining: 0 };
+    const assigned = a.assigned === null ? null : a.assigned ?? 0;
+    const used = a.used ?? 0;
+    return { assigned, used, remaining: assigned === null ? null : Math.max(0, assigned - used) };
+  };
   return {
     id: tenant._id.toString(),
     name: tenant.name,

@@ -33,7 +33,6 @@ import { familyGroupRoutes } from '../modules/tenant/familyGroups/familyGroup.ro
 import { commissionRoutes } from '../modules/tenant/commissions/commission.routes.js';
 import { superAdminRoutes } from '../modules/super-admin/superAdmin.routes.js';
 import { crmRoutes } from '../modules/platform/crm/crm.routes.js';
-import { portalRoutes } from '../modules/tenant/portal/portal.routes.js';
 import { customerAppRoutes } from '../modules/customer/customerApp.routes.js';
 import { customerAppAccessRoutes } from '../modules/tenant/customerAppAccess/customerAppAccess.routes.js';
 import { customerWorkRoutes } from '../modules/tenant/customerRequests/staff.routes.js';
@@ -54,8 +53,8 @@ router.get('/health', (_req: Request, res: Response) => {
 // ---- Auth (public + any logged-in client user) ----
 router.use('/v1/auth', authRoutes);
 
-// ---- Customer portal: public, opened with a private link and a PIN (portal.service.ts) ----
-router.use('/v1/portal', portalRoutes);
+// The PIN customer portal (/v1/portal) is retired: customers use the Insuraa customer app instead.
+// Its links and data are kept in the database (tenant/portal) but no route serves them any more.
 
 // ---- Insuraa Customer mobile app: customer tokens only (customerAuth.middleware.ts) ----
 // The agency comes from the customer's token + link, re-checked on every request; customer tokens are

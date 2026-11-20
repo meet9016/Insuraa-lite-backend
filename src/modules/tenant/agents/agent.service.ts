@@ -23,6 +23,7 @@ import { ApiError } from '../../../core/http/apiError.js';
 import { getTenantId } from '../../../core/context/requestContext.js';
 import { tenantModels } from '../../../core/db/tenantModels.js';
 import { escapeRegex } from '../../../core/validation/common.js';
+import { parseMobile } from '../../../core/validation/contact.js';
 import { Membership } from '../../platform/memberships/membership.model.js';
 import { Invitation } from '../../platform/invitations/invitation.model.js';
 import * as InvitationService from '../../platform/invitations/invitation.service.js';
@@ -46,6 +47,38 @@ const audit = (actorId: Types.ObjectId, action: string, agentId: Types.ObjectId,
 const duplicateCode = (error: unknown) => {
   if ((error as { code?: number }).code === 11000) return ApiError.conflict('Another agent or member already uses this agent code.', 'DUPLICATE');
   return error;
+};
+
+/**
+ * Email and mobile must belong to one agent only (their record's details or their login's), so
+ * invitations, PDF matching and searches can't mix two agents up. selfId: the agent being edited.
+ */
+const assertUniqueContact = async (input: { contactEmail?: string; workPhone?: string; agentCode?: string }, selfId: Types.ObjectId | null) => {
+  const email = input.contactEmail?.trim().toLowerCase();
+  const phone = input.workPhone ? parseMobile(input.workPhone)?.digits ?? null : null;
+  const code = input.agentCode?.trim();
+  if (code) {
+    // Checked here, not only by the unique index: a company database may not have the index yet,
+    // and codes are compared ignoring case ("ag-001" = "AG-001", stored upper-case).
+    const taken = await tenantModels()
+      .StaffProfile.findOne({ agentCode: { $regex: `^${escapeRegex(code)}$`, $options: 'i' }, ...(selfId ? { userId: { $ne: selfId } } : {}) })
+      .select('userId firstName lastName')
+      .lean();
+    if (taken) {
+      const owner = (await findAgentEntry(taken.userId))?.name ?? ([taken.firstName, taken.lastName].filter(Boolean).join(' ') || 'Another member');
+      throw ApiError.conflict(`Agent code ${code.toUpperCase()} is already used by ${owner}. Each agent needs their own code.`, 'DUPLICATE');
+    }
+  }
+  if (!email && !phone) return;
+  const others = (await loadAgents()).filter((a) => !selfId || !a.id.equals(selfId));
+  if (email) {
+    const taken = others.find((a) => [a.user?.email, a.profile?.contactEmail].some((v) => v?.trim().toLowerCase() === email));
+    if (taken) throw ApiError.conflict(`${taken.name} already uses this email. Each agent needs their own email.`, 'DUPLICATE_EMAIL');
+  }
+  if (phone) {
+    const taken = others.find((a) => [a.user?.phone, a.profile?.workPhone].some((v) => v && parseMobile(v)?.digits === phone));
+    if (taken) throw ApiError.conflict(`${taken.name} already uses this mobile number. Each agent needs their own number.`, 'DUPLICATE_MOBILE');
+  }
 };
 
 type Stats = { policies: number; activePolicies: number; premiumPaise: number; commission: Record<string, { count: number; payoutPaise: number }> };
@@ -195,6 +228,7 @@ const profileValues = (input: AgentProfileInput) => {
 export const create = async (input: CreateAgentInput, inviter: Inviter) => {
   const { sendInvite, parentAgentId, ...rest } = input;
   if (sendInvite && !rest.contactEmail) throw ApiError.badRequest('Enter the email address to send the login invitation to.', 'EMAIL_REQUIRED');
+  await assertUniqueContact(rest, null);
   const parent = await checkParent(null, parentAgentId);
   const id = new Types.ObjectId();
   try {
@@ -214,6 +248,7 @@ export const invite = async (agentId: string, email: string | undefined, inviter
   if (e.status !== 'active') throw ApiError.badRequest('Activate this agent before sending a login invitation.', 'AGENT_INACTIVE');
   const to = (email || e.profile?.contactEmail || '').trim().toLowerCase();
   if (!to) throw ApiError.badRequest('Enter the email address to send the login invitation to.', 'EMAIL_REQUIRED');
+  await assertUniqueContact({ contactEmail: to }, e.id);
   if (!e.profile?.contactEmail) await tenantModels().StaffProfile.updateOne({ userId: e.id }, { $set: { contactEmail: to, updatedBy: inviter.userId } });
   const invitation = await InvitationService.create(getTenantId()!, inviter, { email: to, role: 'agent', agentRef: e.id });
   await audit(inviter.userId, 'login_invited', e.id, { invitationId: invitation.id });
@@ -223,6 +258,7 @@ export const invite = async (agentId: string, email: string | undefined, inviter
 export const updateProfile = async (agentId: string, input: AgentProfileInput, actorId: Types.ObjectId) => {
   const e = await findAgent(agentId);
   const { StaffProfile } = tenantModels();
+  await assertUniqueContact(input, e.id);
   const values = profileValues(input);
   if (input.parentAgentId !== undefined) values.parentAgentId = await checkParent(e.id, input.parentAgentId);
   values.updatedBy = actorId;
