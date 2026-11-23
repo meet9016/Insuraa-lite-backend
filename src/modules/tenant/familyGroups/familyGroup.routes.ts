@@ -10,7 +10,7 @@ import { asyncHandler } from '../../../core/http/asyncHandler.js';
 import { validate } from '../../../core/middlewares/validate.middleware.js';
 import { requirePermission } from '../../../core/middlewares/tenantContext.middleware.js';
 import * as FamilyGroupController from './familyGroup.controller.js';
-import { assignPolicySchema, createFamilyGroupSchema, ignoreHouseholdSchema, peopleSuggestionsSchema, listFamilyGroupsQuerySchema, memberSchema, primaryMemberSchema, suggestionsSchema, updateFamilyGroupSchema } from './familyGroup.validation.js';
+import { assignPolicySchema, createFamilyGroupSchema, ignoreHouseholdSchema, peopleSuggestionsSchema, exportFamilyGroupsQuerySchema, listFamilyGroupsQuerySchema, memberSchema, primaryMemberSchema, suggestionsSchema, updateFamilyGroupSchema } from './familyGroup.validation.js';
 
 const router = Router();
 const canRead = requirePermission('familyGroups.read');
@@ -18,7 +18,7 @@ const canManage = requirePermission('familyGroups.manage');
 
 router.get('/', canRead, validate({ query: listFamilyGroupsQuerySchema }), asyncHandler(FamilyGroupController.list));
 router.get('/summary', canRead, asyncHandler(FamilyGroupController.summary));
-router.get('/export', canRead, asyncHandler(FamilyGroupController.exportCsv));
+router.get('/export', canRead, requirePermission('familyGroups.export'), validate({ query: exportFamilyGroupsQuerySchema }), asyncHandler(FamilyGroupController.exportCsv));
 router.get('/discover', canRead, asyncHandler(FamilyGroupController.discover));
 router.post('/discover/ignore', canManage, validate({ body: ignoreHouseholdSchema }), asyncHandler(FamilyGroupController.ignoreHousehold));
 router.post('/suggestions', canRead, validate({ body: suggestionsSchema }), asyncHandler(FamilyGroupController.suggestions));

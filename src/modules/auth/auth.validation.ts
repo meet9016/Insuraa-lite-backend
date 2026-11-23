@@ -3,6 +3,7 @@
  * complete, pincode), select/switch tenant, refresh, profile update and password change.
  */
 import { z } from 'zod';
+import { indianMobile } from '../../core/validation/fields.js';
 
 const objectId = z.string().regex(/^[a-f\d]{24}$/i, 'Invalid id');
 
@@ -18,7 +19,7 @@ export const registerStartSchema = z
     email: z.string().trim().email('Please provide a valid email address').max(200),
     password: z.string().min(8, 'Password must be at least 8 characters').max(128),
     companyName: z.string().trim().min(2, 'Company name must be at least 2 characters').max(150),
-    phone: z.string().trim().min(10, 'Enter a 10-digit mobile number').max(16),
+    phone: indianMobile,
     gstNumber: z
       .string()
       .trim()
@@ -71,8 +72,8 @@ export const acceptInvitationSchema = z.discriminatedUnion('mode', [
     mode: z.literal('new'),
     token,
     name: z.string().min(2, 'Name must be at least 2 characters').max(100),
-    password: z.string().min(8, 'Password must be at least 8 characters'),
-    phone: z.string().min(7).max(20).optional(),
+    password: z.string().min(8, 'Password must be at least 8 characters').max(128, 'Password must be at most 128 characters'),
+    phone: indianMobile.or(z.literal('')).optional(),
   }),
 ]);
 
@@ -80,12 +81,12 @@ export const forgotPasswordSchema = z.object({ email: z.string().email('Please e
 
 export const resetPasswordSchema = z.object({
   token,
-  newPassword: z.string().min(8, 'New password must be at least 8 characters'),
+  newPassword: z.string().min(8, 'New password must be at least 8 characters').max(128, 'New password must be at most 128 characters'),
 });
 
 export const updateProfileSchema = z.object({
   name: z.string().min(2).max(100).optional(),
-  phone: z.string().optional(),
+  phone: indianMobile.or(z.literal('')).optional(),
 });
 
 export const changePasswordSchema = z.object({

@@ -198,10 +198,10 @@ try {
   const add = await call('POST', '/v1/app/team/invitations', { token: newTok, body: { email: 'staff@insuraa.com', role: 'staff' } });
   const acceptExisting = await call('POST', '/v1/auth/invitations/accept', { body: { mode: 'existing', token: await inviteTokenFor('staff@insuraa.com'), email: 'staff@insuraa.com', password: 'password123' } });
   check('inviting an existing user: membership only after acceptance, no new account', add.status === 201 && !add.json.data.temporaryPassword && acceptExisting.status === 200, JSON.stringify(acceptExisting.json));
-  const add2 = await call('POST', '/v1/app/team/invitations', { token: newTok, body: { email: 'fresh@co.in', role: 'viewer' } });
+  const add2 = await call('POST', '/v1/app/team/invitations', { token: newTok, body: { email: 'fresh@co.in', role: 'staff' } });
   const acceptNew = await call('POST', '/v1/auth/invitations/accept', { body: { mode: 'new', token: await inviteTokenFor('fresh@co.in'), name: 'Fresh Person', password: 'fresh-pass-123' } });
   check('inviting a new person: no temporary password; they set their own', add2.status === 201 && !('temporaryPassword' in add2.json.data) && acceptNew.status === 200, JSON.stringify(acceptNew.json));
-  await call('POST', '/v1/app/team/invitations', { token: newTok, body: { email: 'fourth@co.in', role: 'viewer' } });
+  await call('POST', '/v1/app/team/invitations', { token: newTok, body: { email: 'fourth@co.in', role: 'staff' } });
   const add3 = await call('POST', '/v1/auth/invitations/accept', { body: { mode: 'new', token: await inviteTokenFor('fourth@co.in'), name: 'Fourth', password: 'fourth-pass-123' } });
   check('trial user limit (3) enforced', add3.status === 403 && add3.json.code === 'PLAN_LIMIT_REACHED', JSON.stringify(add3.json));
 
@@ -338,8 +338,8 @@ try {
   check('reset-password emails a link to the user', resetLink.status === 200 && resetMail.data.some((m) => m.template === 'password_reset'), JSON.stringify(resetLink.json));
 
   // Client app (Client One owner): staff list, customer edit, billing history
-  const staffList = await call('GET', '/v1/app/staff', { token: t1 });
-  check('staff list', staffList.status === 200 && staffList.json.data.some((m) => m.email === 'owner1@insuraa.com'), JSON.stringify(staffList.json).slice(0, 300));
+  const staffList = await call('GET', '/v1/app/team', { token: t1 });
+  check('staff list', staffList.status === 200 && staffList.json.data.some((m) => m.userId.email === 'owner1@insuraa.com' && 'profile' in m), JSON.stringify(staffList.json).slice(0, 300));
   const editMe = await call('POST', '/v1/app/customers', { token: t1, body: { name: 'Edit Me', email: 'edit.me@example.com', phone: '+91 9222222222' } });
   const edited = await call('PATCH', `/v1/app/customers/${editMe.json.data?._id}`, { token: t1, body: { name: 'Edited Name', status: 'Active' } });
   check('customer update', editMe.status === 201 && edited.status === 200 && edited.json.data?.name === 'Edited Name' && edited.json.data.status === 'Active', JSON.stringify(edited.json));
@@ -360,8 +360,9 @@ try {
   check('invitation revoked; a revoked invitation cannot be resent', revoked.status === 200 && resendRevoked.status === 404, `${revoked.status} ${resendRevoked.status}`);
   const c1Team = await call('GET', '/v1/app/team', { token: t1 });
   const c1Staff = c1Team.json.data.find((m) => m.userId.email === 'staff@insuraa.com');
-  const roleChange = await call('PATCH', `/v1/app/team/${c1Staff?._id}/role`, { token: t1, body: { role: 'viewer' } });
-  check('member role changed', roleChange.status === 200 && roleChange.json.data?.role === 'viewer', JSON.stringify(roleChange.json));
+  const roleChange = await call('PATCH', `/v1/app/team/${c1Staff?._id}/role`, { token: t1, body: { role: 'admin' } });
+  check('member role changed', roleChange.status === 200 && roleChange.json.data?.role === 'admin', JSON.stringify(roleChange.json));
+  await call('PATCH', `/v1/app/team/${c1Staff?._id}/role`, { token: t1, body: { role: 'staff' } });
   const perms = await call('PATCH', `/v1/app/team/${c1Staff?._id}/permissions`, { token: t1, body: { grants: ['claims.decide'], denials: ['customers.read'] } });
   check('member permissions changed', perms.status === 200 && perms.json.data.permissions.includes('claims.decide') && !perms.json.data.permissions.includes('customers.read'), JSON.stringify(perms.json).slice(0, 300));
   const ownerPerms = await call('PATCH', `/v1/app/team/${ownerM._id}/permissions`, { token: t1, body: { grants: [], denials: [] } });

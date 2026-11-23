@@ -8,10 +8,16 @@
  * amount), the rate, the TDS rate, and the results (commission, TDS, payout).
  * Snapshot at creation: the policy's agent, product, insurer and number (the policy can change later).
  *
- * status: Pending -> Approved -> Paid; Pending or Approved -> Cancelled; Approved -> Pending (sent
- * back). Only a Pending record can be edited; Paid and Cancelled are final. Calculating never pays
- * anything: Paid is set by someone with commissions.approve. `isOpen` (true unless Cancelled)
- * allows only one open commission per policy (a double submit can't create a second one).
+ * status is the APPROVAL: Pending -> Approved; Pending or Approved -> Cancelled; Approved -> Pending
+ * (sent back). Only a Pending record can be edited. Settlement is separate: agencyReceivedPaise and
+ * agentPaidPaise follow payment allocations (commissionPayment.service.ts), and the settlement
+ * statuses are calculated from them (commission.ledger.ts). "Paid" remains for older records only.
+ * `isOpen` (true unless Cancelled) allows only one open commission per policy.
+ *
+ * Agent share (optional): distribution says whether the commission stays with the agency, is shared
+ * with the policy's agent, or was never set (older records). The share is part of the commission.
+ * Adjustments are signed corrections kept with a reason; the original calculation is never rewritten.
+ * Records saved before these fields existed simply lack them, and every reader treats that as zero.
  * Registered per tenant connection (core/db/tenantModels.ts).
  */
 import { Schema, Types } from 'mongoose';
@@ -19,7 +25,9 @@ import { tenantScopePlugin } from '../../../core/db/tenantScope.plugin.js';
 import { historyEntrySchema, HistoryEntry, POLICY_TYPES } from '../policies/policy.model.js';
 
 export const PREMIUM_BASES = ['Net', 'Gross', 'OD'] as const;
-export const CALCULATION_METHODS = ['Percentage', 'Fixed'] as const;
+export const CALCULATION_METHODS = ['Percentage', 'Fixed', 'Manual', 'Override'] as const;
+export const DISTRIBUTIONS = ['unset', 'agency', 'shared'] as const;
+export const AGENT_SHARE_TYPES = ['Percentage', 'Fixed', 'Manual'] as const;
 export const COMMISSION_STATUSES = ['Pending', 'Approved', 'Paid', 'Cancelled'] as const;
 export type CommissionStatus = (typeof COMMISSION_STATUSES)[number];
 
@@ -41,6 +49,22 @@ export interface ICommission {
   tdsBp: number;
   tdsPaise: number;
   payoutPaise: number;
+  distribution?: (typeof DISTRIBUTIONS)[number];
+  agentShareType?: (typeof AGENT_SHARE_TYPES)[number] | null;
+  /** Agent's share as a percentage of the commission earned. */
+  agentShareBp?: number | null;
+  agentFixedPaise?: number | null;
+  agentGrossPaise?: number;
+  agentTdsBp?: number;
+  agentTdsPaise?: number;
+  agentNetPaise?: number;
+  agencyAdjustmentPaise?: number;
+  agentAdjustmentPaise?: number;
+  agencyReceivedPaise?: number;
+  agentPaidPaise?: number;
+  onHold?: boolean;
+  holdReason?: string | null;
+  adjustments?: { key: string; at: Date; by: Types.ObjectId; agencyPaise: number; agentPaise: number; reason: string }[];
   status: CommissionStatus;
   isOpen: boolean;
   notes?: string | null;
@@ -79,6 +103,24 @@ export const commissionSchema = new Schema<ICommission>(
     tdsBp: { ...bp, required: true, default: 0 },
     tdsPaise: paise,
     payoutPaise: paise,
+    distribution: { type: String, enum: DISTRIBUTIONS, default: 'unset' },
+    agentShareType: { type: String, enum: [...AGENT_SHARE_TYPES, null], default: null },
+    agentShareBp: { ...bp, default: null },
+    agentFixedPaise: { type: Number, min: 0, default: null },
+    agentGrossPaise: { type: Number, min: 0, default: 0 },
+    agentTdsBp: { ...bp, default: 0 },
+    agentTdsPaise: { type: Number, min: 0, default: 0 },
+    agentNetPaise: { type: Number, min: 0, default: 0 },
+    agencyAdjustmentPaise: { type: Number, default: 0 },
+    agentAdjustmentPaise: { type: Number, default: 0 },
+    agencyReceivedPaise: { type: Number, min: 0, default: 0 },
+    agentPaidPaise: { type: Number, min: 0, default: 0 },
+    onHold: { type: Boolean, default: false },
+    holdReason: { type: String, trim: true, maxlength: 500, default: null },
+    adjustments: {
+      type: [new Schema({ key: { type: String, required: true }, at: { type: Date, required: true }, by: { type: Schema.Types.ObjectId, required: true }, agencyPaise: { type: Number, default: 0 }, agentPaise: { type: Number, default: 0 }, reason: { type: String, required: true, maxlength: 500 } }, { _id: false })],
+      default: [],
+    },
     status: { type: String, enum: COMMISSION_STATUSES, default: 'Pending' },
     isOpen: { type: Boolean, default: true },
     notes: { type: String, trim: true, maxlength: 1000, default: null },

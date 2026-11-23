@@ -87,11 +87,11 @@ const creditsUsed = async (who: Who) => (await m.Tenant.findById(who.tenantId).l
 const ledger = (jobId: string) => m.AiCreditLedger.find({ jobId: new Types.ObjectId(jobId) }).lean();
 const storedFiles = () => [...fs.readdirSync(tmpDir).filter((f) => f.endsWith('.pdf')), ...fs.readdirSync(path.join(tmpDir, 'incoming'))];
 /**
- * Test change (policy form workflow): a COMPLETED result keeps its full PDF (never sent to the AI)
- * until the policy is saved or the result expires. Everything else must be gone.
+ * Test change (persistent drafts): a successful result's PDF moves to the agency's document store;
+ * only a failed reading that can be retried keeps its temporary file. Everything else must be gone.
  */
 const leftovers = async () => {
-  const kept = new Set((await m.ExtractionJob.find({ status: 'COMPLETED', savedPolicyId: null, 'storage.documentKey': { $ne: null } }).select('storage').lean()).map((j) => `${j.storage.documentKey}.pdf`));
+  const kept = new Set((await m.ExtractionJob.find({ status: { $in: ['COMPLETED', 'FAILED'] }, savedPolicyId: null, 'storage.documentKey': { $ne: null } }).select('storage').lean()).map((j) => `${j.storage.documentKey}.pdf`));
   return storedFiles().filter((f) => !kept.has(f));
 };
 const highestPageInPrompt = (prompt: string) => Math.max(0, ...[...prompt.matchAll(/Sample text for page (\d+)/g)].map((x) => Number(x[1])), ...[...prompt.matchAll(/--- Page (\d+) ---/g)].map((x) => Number(x[1])));
@@ -188,7 +188,7 @@ test('4-page text PDF: read in full, Motor schema kept exactly, 1 credit charged
   assert.equal(sent.pdf, null, 'text path: no PDF attached');
   assert.equal(sent.model, 'gpt-4o-mini', 'always the standard model');
   assert.equal(highestPageInPrompt(sent.prompt), 4);
-  assert.deepEqual(job.credit, { charged: true, refunded: false });
+  assert.deepEqual(job.credit, { charged: true, refunded: false, settled: true });
   assert.equal(await creditsUsed(who), 1);
   assert.deepEqual((await ledger(job.id)).map((l) => l.kind), ['debit']);
   assert.deepEqual(await leftovers(), [], 'no temporary file left');
@@ -244,7 +244,7 @@ test('mixed text and scanned pages: the 12-page-limited copy is read as images t
   assert.ok(job.result.warnings.some((w: string) => w.startsWith('Pages 2, 4, 5 had no readable text')));
 });
 
-test('corrupt and encrypted PDFs fail clearly and are NOT refunded (input problems)', async () => {
+test('corrupt and encrypted PDFs fail clearly and are refunded (no usable result), with no retry', async () => {
   for (const [bytes, code] of [[corruptPdf(), 'PDF_CORRUPT'], [await encryptedPdf(), 'PDF_ENCRYPTED']] as const) {
     const who = await company();
     const res = await upload(who, bytes as Buffer);
@@ -253,8 +253,9 @@ test('corrupt and encrypted PDFs fail clearly and are NOT refunded (input proble
     const job = await finish(who, res.json.data.id);
     assert.equal(job.status, 'FAILED');
     assert.equal(job.error.code, code);
-    assert.deepEqual(job.credit, { charged: true, refunded: false });
-    assert.equal(await creditsUsed(who), 1);
+    assert.deepEqual(job.credit, { charged: true, refunded: true, settled: false });
+    assert.equal(job.canRetry, false);
+    assert.equal(await creditsUsed(who), 0);
     assert.equal(mock.requests.length, before, 'nothing sent to the AI');
   }
   assert.deepEqual(await leftovers(), []);
@@ -294,7 +295,7 @@ test('switched off or missing key: uploads refused (no charge); key gone after a
   m.env.OPENAI_API_KEY = undefined;
   const job = await finish(who, accepted.json.data.id);
   assert.equal(job.error.code, 'AI_CONFIG_ERROR');
-  assert.deepEqual(job.credit, { charged: true, refunded: true });
+  assert.deepEqual(job.credit, { charged: true, refunded: true, settled: false });
   assert.equal(await creditsUsed(who), 0);
   assert.deepEqual((await ledger(job.id)).map((l) => l.kind).sort(), ['debit', 'refund']);
 });
@@ -378,7 +379,7 @@ test('duplicate submissions (same Idempotency-Key, sequential and parallel) crea
   assert.deepEqual(await leftovers(), []);
 });
 
-test('cancel: while queued -> refunded and file deleted; during the AI call -> stopped, not refunded', async () => {
+test('cancel: while queued or during the AI call -> stopped, refunded, file deleted', async () => {
   const who = await company();
   const queued = await upload(who, await textPdf(2));
   const c1 = await call(who, 'POST', `/${queued.json.data.id}/cancel`);
@@ -392,12 +393,13 @@ test('cancel: while queued -> refunded and file deleted; during the AI call -> s
   const tick = w.tick();
   for (let i = 0; i < 100 && (await m.ExtractionJob.findById(running.json.data.id).lean())!.stage !== 'AI_READING'; i++) await new Promise((r) => setTimeout(r, 20));
   const c2 = await call(who, 'POST', `/${running.json.data.id}/cancel`);
-  assert.equal(c2.json.data.cancelRequested, true);
+  assert.equal(c2.json.data.status, 'CANCELLED', 'ended at once, not when the worker notices');
+  assert.equal(c2.json.data.credit.refunded, true);
   await tick;
   const done = (await call(who, 'GET', `/${running.json.data.id}`)).json.data;
   assert.equal(done.status, 'CANCELLED');
-  assert.equal(done.credit.refunded, false, 'no refund after processing started');
-  assert.equal(await creditsUsed(who), 1);
+  assert.equal(done.credit.refunded, true, 'no usable result, so the credit comes back');
+  assert.equal(await creditsUsed(who), 0);
   assert.deepEqual(await leftovers(), []);
 });
 
@@ -471,11 +473,11 @@ test('instance isolation: another instance never claims a job whose file it does
   assert.equal((await finish(who, id)).status, 'COMPLETED');
 });
 
-test('result kept 2 hours: the API refuses it afterwards (410) even before MongoDB removes the record', async () => {
+test('a job from before drafts existed still honours its stored expiry (410)', async () => {
   const who = await company();
   const job = await finish(who, (await upload(who, await textPdf(2))).json.data.id);
   const stored = (await m.ExtractionJob.findById(job.id).lean())!;
-  assert.ok(Math.abs(stored.resultExpiresAt!.getTime() - stored.finishedAt!.getTime() - 2 * 3600_000) < 1000);
+  assert.equal(stored.resultExpiresAt, null, 'a new draft has no expiry');
   // Only the result's expiry is moved: the API must refuse it although the record still exists.
   // (purgeAt is left alone so MongoDB's TTL monitor doesn't delete the record during later tests.)
   await m.ExtractionJob.updateOne({ _id: job.id }, { $set: { resultExpiresAt: new Date(Date.now() - 1000) } });
@@ -870,7 +872,7 @@ test('multiple PDFs: separate jobs, separate forms, separate policies, each with
   assert.notEqual(pA.documents[0].sha256, pB.documents[0].sha256);
 });
 
-test('expired result: no save after 2 hours; its kept PDF is deleted', async () => {
+test('expired older result: no save; its kept PDF is deleted', async () => {
   const who = await company();
   const job = await readWith(who, HEALTH);
   await m.ExtractionJob.updateOne({ _id: job.id }, { $set: { resultExpiresAt: new Date(Date.now() - 1000) } });
@@ -880,7 +882,6 @@ test('expired result: no save after 2 hours; its kept PDF is deleted', async () 
   assert.equal(late.json.code, 'RESULT_EXPIRED');
   await worker().sweepLocal();
   assert.deepEqual(await leftovers(), []);
-  assert.ok(!storedFiles().length || (await m.ExtractionJob.countDocuments({ status: 'COMPLETED', savedPolicyId: null, resultExpiresAt: { $gt: new Date() } })) > 0, 'only documents of unexpired results remain');
 });
 
 // Replies shaped like the AI's reading of two real sample policies (names and numbers anonymised):
@@ -1322,4 +1323,233 @@ test('review form: customer suggestions show conflicts; insured persons who are 
   assert.equal(job.form.matches.insuredCustomers[0].customers[0].id, father._id ?? father.id);
   const pa = await readWith(who, { ...CARE_SAMPLE, policy_number: 'MST-0005', detected_insurance_type: 'Other', policy_category: 'Personal Accident' });
   assert.equal(pa.form.prefill.insuranceTypeCode, 'PersonalAccident');
+});
+
+// ---- Persistent drafts: results survive leaving, restarts and time; credits follow the result ----
+
+const draftOf = (id: string) => mongoose.connection.collection('extractiondrafts').findOne({ jobId: new Types.ObjectId(id) });
+const putDraft = (who: Who, id: string, values: Record<string, unknown>) => app(who, 'PUT', `/policy-extractions/${id}/draft`, { values });
+const listJobs = (who: Who, query = '') => app(who, 'GET', `/policy-extractions${query}`);
+
+test('draft: the result is stored in the agency data before the job is ready, and has no expiry', async () => {
+  const who = await company();
+  const job = await readWith(who, HEALTH);
+  assert.equal(job.lifecycle, 'review_ready');
+  assert.deepEqual(job.credit, { charged: true, refunded: false, settled: true });
+  const stored = (await m.ExtractionJob.findById(job.id).lean())!;
+  assert.equal(stored.result, null, 'the extracted data is not kept on the shared platform job');
+  assert.equal(stored.purgeAt, null);
+  assert.equal(stored.resultExpiresAt, null);
+  const draft = await draftOf(job.id);
+  assert.equal(String(draft!.tenantId), who.tid);
+  assert.equal(draft!.result.ai_data.customer_name, job.result.ai_data.customer_name);
+  assert.deepEqual(await leftovers(), [], 'no temporary file is left');
+  const requests = mock.requests.length;
+  // A later visit (a new request, after the old 2-hour window) gets the same data without the AI.
+  await m.ExtractionJob.updateOne({ _id: job.id }, { $set: { createdAt: new Date(Date.now() - 3 * 86_400_000), finishedAt: new Date(Date.now() - 3 * 86_400_000) } });
+  await worker().sweepDeadlines();
+  await worker().sweepLocal();
+  const again = (await call(who, 'GET', `/${job.id}`)).json.data;
+  assert.equal(again.form.prefill.policyNumber, job.form.prefill.policyNumber);
+  assert.equal((await app(who, 'GET', `/policy-extractions/${job.id}/document`)).status, 200, 'the PDF is still there');
+  assert.equal(mock.requests.length, requests, 'no second AI reading');
+});
+
+test('list: filters and counts come from the backend; a retried failure is replaced by its retry', async () => {
+  const who = await company();
+  const review = await readWith(who, HEALTH);
+  mock.next.push({ kind: 'raw', content: 'bad' }, { kind: 'raw', content: 'bad' });
+  const failed = await finish(who, (await upload(who, await textPdf(2))).json.data.id);
+  const queued = (await upload(who, await textPdf(2))).json.data;
+  const all = (await listJobs(who)).json.data;
+  assert.deepEqual(all.counts, { active: 1, review: 1, failed: 1, saved: 0 });
+  assert.ok(all.jobs.every((j: any) => j.result === null), 'the list never carries extracted data');
+  assert.deepEqual((await listJobs(who, '?view=review')).json.data.jobs.map((j: any) => j.id), [review.id]);
+  assert.deepEqual((await listJobs(who, '?view=failed')).json.data.jobs.map((j: any) => j.id), [failed.id]);
+  assert.deepEqual((await listJobs(who, '?view=active')).json.data.jobs.map((j: any) => j.id), [queued.id]);
+  assert.equal((await listJobs(who, '?view=bogus')).status, 400);
+  await call(who, 'POST', `/${queued.id}/cancel`);
+});
+
+test('review: corrections survive reopening, change no AI data, and cannot touch a saved policy', async () => {
+  const who = await company();
+  const job = await readWith(who, HEALTH);
+  const requests = mock.requests.length;
+  const edited = await putDraft(who, job.id, { policyNumber: 'CORRECTED-1', notes: 'Checked' });
+  assert.equal(edited.status, 200, JSON.stringify(edited.json));
+  assert.equal(edited.json.data.lifecycle, 'review_in_progress');
+  const reopened = (await call(who, 'GET', `/${job.id}`)).json.data;
+  assert.deepEqual(reopened.review, { status: 'IN_PROGRESS', values: { policyNumber: 'CORRECTED-1', notes: 'Checked' } });
+  assert.equal(reopened.form.prefill.policyNumber, job.form.prefill.policyNumber, 'what the PDF said is kept apart');
+  assert.equal(mock.requests.length, requests);
+  assert.equal((await putDraft(who, job.id, { big: 'x'.repeat(250_000) })).status, 400);
+  const customer = await newCustomer(who);
+  const saved = await app(who, 'POST', '/policies', policyBody(job, customer._id ?? customer.id, { policyNumber: 'CORRECTED-1' }));
+  assert.equal(saved.status, 201, JSON.stringify(saved.json));
+  const after = (await call(who, 'GET', `/${job.id}`)).json.data;
+  assert.equal(after.lifecycle, 'completed');
+  assert.equal(after.review.status, 'SAVED');
+  assert.equal(await draftOf(job.id), null, 'the draft is gone once the real policy exists');
+  const late = await putDraft(who, job.id, { policyNumber: 'TOO-LATE' });
+  assert.equal(late.status, 409);
+  assert.equal(late.json.code, 'INVALID_EXTRACTION_TRANSITION');
+  const file = await app(who, 'GET', `/policies/${saved.json.data._id}/documents/${saved.json.data.documents[0].documentId}`);
+  assert.equal(file.status, 200, 'the stored PDF now belongs to the policy');
+  assert.equal((await app(who, 'POST', '/policies', policyBody(job, customer._id ?? customer.id, { policyNumber: 'SECOND-1' }))).json.code, 'ALREADY_SAVED');
+});
+
+test('a failed policy save keeps the draft and its PDF for the next try', async () => {
+  const who = await company();
+  const job = await readWith(who, HEALTH);
+  const customer = await newCustomer(who);
+  await app(who, 'POST', '/policies', policyBody(await readWith(who, { ...HEALTH, policy_number: 'TAKEN-1' }), customer._id ?? customer.id, { policyNumber: 'TAKEN-1' }));
+  const clash = await app(who, 'POST', '/policies', policyBody(job, customer._id ?? customer.id, { policyNumber: 'TAKEN-1' }));
+  assert.equal(clash.status, 409);
+  assert.ok(await draftOf(job.id), 'draft kept');
+  assert.equal((await app(who, 'GET', `/policy-extractions/${job.id}/document`)).status, 200, 'PDF kept');
+  assert.equal((await app(who, 'POST', '/policies', policyBody(job, customer._id ?? customer.id, { policyNumber: 'FREE-1' }))).status, 201);
+});
+
+test('credit: a settled reading is never refunded, even when never saved or deleted', async () => {
+  const who = await company();
+  const job = await readWith(who, HEALTH);
+  assert.equal(await m.refundJob(new Types.ObjectId(job.id), 'TEST'), false);
+  assert.equal(await creditsUsed(who), 1);
+  assert.equal((await app(who, 'DELETE', `/policy-extractions/${job.id}`)).status, 200);
+  assert.equal(await creditsUsed(who), 1, 'deleting a delivered draft does not give the credit back');
+  assert.equal((await ledger(job.id)).length, 1);
+  assert.equal(await draftOf(job.id), null);
+  assert.equal((await call(who, 'GET', `/${job.id}`)).status, 404);
+});
+
+test('credit: if the draft cannot be stored, nothing is reported ready and the credit comes back', async () => {
+  const who = await company();
+  const { setDocumentStore, LocalDocumentStore } = await import('../../src/modules/tenant/policies/policyDocuments.js');
+  setDocumentStore({ saveCopy: async () => { throw new Error('disk full'); }, open: async () => null, remove: async () => undefined });
+  try {
+    const job = await finish(who, (await upload(who, await textPdf(2))).json.data.id);
+    assert.equal(job.status, 'FAILED');
+    assert.equal(job.error.code, 'DRAFT_SAVE_FAILED');
+    assert.deepEqual(job.credit, { charged: true, refunded: true, settled: false });
+    assert.equal(job.canRetry, true);
+    assert.equal(await creditsUsed(who), 0);
+  } finally {
+    setDocumentStore(new LocalDocumentStore());
+  }
+});
+
+test('credit: a refund interrupted by a crash is finished by the sweep, exactly once', async () => {
+  const who = await company();
+  const id = (await upload(who, await textPdf(2))).json.data.id;
+  await m.ExtractionJob.updateOne({ _id: id }, { $set: { status: 'FAILED', stage: 'DONE', error: { code: 'AI_TIMEOUT', message: 'x' }, 'credit.refundDue': true } });
+  assert.equal(await creditsUsed(who), 1);
+  await worker().sweepDeadlines();
+  await worker().sweepDeadlines();
+  assert.equal(await creditsUsed(who), 0);
+  assert.equal((await ledger(id)).filter((r) => r.kind === 'refund').length, 1);
+});
+
+test('retry: a new job and one new credit from the kept file, even with parallel clicks', async () => {
+  const who = await company();
+  mock.next.push({ kind: 'raw', content: 'bad' }, { kind: 'raw', content: 'bad' });
+  const failed = await finish(who, (await upload(who, await textPdf(3))).json.data.id);
+  assert.equal(failed.canRetry, true);
+  assert.equal(await creditsUsed(who), 0);
+  const [a, b] = await Promise.all([call(who, 'POST', `/${failed.id}/retry`), call(who, 'POST', `/${failed.id}/retry`)]);
+  assert.ok([a.status, b.status].every((s) => s === 201), JSON.stringify([a.json, b.json]));
+  assert.equal(a.json.data.id, b.json.data.id, 'one job');
+  assert.notEqual(a.json.data.id, failed.id, 'a failed job never goes back to processing');
+  assert.equal(await creditsUsed(who), 1);
+  const done = await finish(who, a.json.data.id);
+  assert.equal(done.lifecycle, 'review_ready');
+  assert.equal(await creditsUsed(who), 1);
+  assert.deepEqual((await ledger(failed.id)).map((r) => r.kind).sort(), ['debit', 'refund']);
+  assert.deepEqual((await ledger(done.id)).map((r) => r.kind), ['debit']);
+  assert.ok(!(await listJobs(who)).json.data.jobs.some((j: any) => j.id === failed.id), 'replaced by its retry');
+  assert.equal((await m.ExtractionJob.findById(failed.id).lean())!.status, 'FAILED');
+  assert.equal((await call(who, 'POST', `/${done.id}/retry`)).json.code, 'NOT_RETRYABLE');
+});
+
+test('recovery: a restart after the result was read settles one credit and one draft', async () => {
+  const who = await company();
+  const id = (await upload(who, await textPdf(3))).json.data.id;
+  assert.ok(await worker().claim());
+  await m.ExtractionJob.updateOne({ _id: id }, { $set: { 'lease.expiresAt': new Date(Date.now() - 1000) } });
+  const job = await finish(who, id);
+  assert.equal(job.lifecycle, 'review_ready');
+  assert.equal(await creditsUsed(who), 1);
+  assert.equal((await ledger(id)).length, 1);
+  assert.equal(await mongoose.connection.collection('extractiondrafts').countDocuments({ jobId: new Types.ObjectId(id) }), 1);
+});
+
+test('concurrency: two workers never process the same job', async () => {
+  const who = await company();
+  const id = (await upload(who, await textPdf(2))).json.data.id;
+  const [a, b] = await Promise.all([worker().claim(), worker().claim()]);
+  assert.equal([a, b].filter((j) => j?._id.toString() === id).length, 1);
+});
+
+test('delete: not while active or after saving; failed readings remove their file', async () => {
+  const who = await company();
+  const active = (await upload(who, await textPdf(2))).json.data;
+  assert.equal((await app(who, 'DELETE', `/policy-extractions/${active.id}`)).json.code, 'EXTRACTION_ACTIVE');
+  await call(who, 'POST', `/${active.id}/cancel`);
+  assert.equal((await app(who, 'DELETE', `/policy-extractions/${active.id}`)).status, 200);
+  mock.next.push({ kind: 'raw', content: 'bad' }, { kind: 'raw', content: 'bad' });
+  const failed = await finish(who, (await upload(who, await textPdf(2))).json.data.id);
+  const key = (await m.ExtractionJob.findById(failed.id).lean())!.storage.documentKey!;
+  assert.ok(storedFiles().includes(`${key}.pdf`), 'kept for a retry');
+  await worker().sweepLocal();
+  assert.ok(storedFiles().includes(`${key}.pdf`), 'the cleanup keeps what a retry needs');
+  assert.equal((await app(who, 'DELETE', `/policy-extractions/${failed.id}`)).status, 200);
+  assert.ok(!storedFiles().includes(`${key}.pdf`));
+  const job = await readWith(who, HEALTH);
+  const customer = await newCustomer(who);
+  await app(who, 'POST', '/policies', policyBody(job, customer._id ?? customer.id));
+  assert.equal((await app(who, 'DELETE', `/policy-extractions/${job.id}`)).json.code, 'ALREADY_SAVED');
+});
+
+test('isolation: no other company or colleague can list, read, edit, retry, delete or download', async () => {
+  const who = await company();
+  const job = await readWith(who, HEALTH);
+  mock.next.push({ kind: 'raw', content: 'bad' }, { kind: 'raw', content: 'bad' });
+  const failed = await finish(who, (await upload(who, await textPdf(2))).json.data.id);
+  for (const other of [await company(), await colleague(who)]) {
+    assert.equal((await listJobs(other)).json.data.jobs.length, 0);
+    assert.equal((await call(other, 'GET', `/${job.id}`)).status, 404);
+    assert.equal((await putDraft(other, job.id, { policyNumber: 'HACK' })).status, 404);
+    assert.equal((await call(other, 'POST', `/${failed.id}/retry`)).status, 404);
+    assert.equal((await app(other, 'DELETE', `/policy-extractions/${job.id}`)).status, 404);
+    assert.equal((await app(other, 'GET', `/policy-extractions/${job.id}/document`)).status, 404);
+  }
+  assert.equal((await call(who, 'GET', `/${job.id}`)).json.data.review.values, null, 'nothing changed');
+});
+
+test('lifecycle: only valid moves are allowed', async () => {
+  const { canMove } = await import('../../src/modules/platform/extractions/extractionLifecycle.js');
+  assert.ok(canMove('queued', 'processing') && canMove('processing', 'review_ready') && canMove('review_ready', 'review_in_progress') && canMove('review_in_progress', 'completed'));
+  for (const final of ['completed', 'failed', 'cancelled'] as const) assert.ok(!canMove(final, 'processing') && !canMove(final, 'review_in_progress'));
+  assert.ok(!canMove('queued', 'review_ready'));
+});
+
+test('cancel during the AI call: the answer is immediate and the AI call stops at once', async () => {
+  const who = await company();
+  const id = (await upload(who, await textPdf(2))).json.data.id;
+  mock.next.push({ kind: 'delay', ms: 1400 });
+  const w = worker('node-a', 60_000); // the lease renewal (every 20 s) can't be what stops it
+  const tick = w.tick();
+  for (let i = 0; i < 200 && (await m.ExtractionJob.findById(id).lean())!.stage !== 'AI_READING'; i++) await new Promise((r) => setTimeout(r, 10));
+  const running = (await m.ExtractionJob.findById(id).lean())!.storage;
+  const started = Date.now();
+  const res = await call(who, 'POST', `/${id}/cancel`);
+  assert.equal(res.json.data.status, 'CANCELLED');
+  await tick;
+  assert.ok(Date.now() - started < 1200, 'the worker stopped before the AI call would have ended');
+  const job = (await m.ExtractionJob.findById(id).lean())!;
+  assert.equal(job.status, 'CANCELLED', 'a late AI reply cannot bring it back');
+  assert.equal(job.storage.limitedKey, null);
+  assert.equal(await draftOf(id), null);
+  assert.equal(await creditsUsed(who), 0);
+  const files = storedFiles();
+  for (const key of [running.limitedKey, running.documentKey]) assert.ok(key && !files.includes(`${key}.pdf`), 'this job left no temporary file');
 });

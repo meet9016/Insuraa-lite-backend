@@ -31,6 +31,7 @@ export const AUDIT_RESOURCE_TYPES = [
   'Claim',
   'StaffProfile',
   'Commission',
+  'CommissionPayment',
   'FamilyGroup',
   'FollowUp',
   'InsurerGroup',

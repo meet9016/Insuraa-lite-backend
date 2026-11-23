@@ -22,6 +22,7 @@
  */
 import { Types } from 'mongoose';
 import { ApiError } from '../../../core/http/apiError.js';
+import { indiaDay } from '../../../core/http/csv.js';
 import { getContext } from '../../../core/context/requestContext.js';
 import { tenantModels } from '../../../core/db/tenantModels.js';
 import { attachUsers } from '../../../core/db/creators.js';
@@ -32,7 +33,7 @@ import { assertCustomerAccess, familyScope, newOwner } from '../customers/custom
 import { effectiveStatus } from '../policies/policy.service.js';
 import { FamilyMember, IFamilyGroup } from './familyGroup.model.js';
 import { agentRefs } from '../agents/agent.directory.js';
-import { FamilyGroupInput, ListFamilyGroupsQuery, MemberInput } from './familyGroup.validation.js';
+import { ExportFamilyGroupsQuery, FamilyGroupInput, ListFamilyGroupsQuery, MemberInput } from './familyGroup.validation.js';
 
 const keyOf = (name: string) => name.trim().toLowerCase().replace(/\s+/g, ' ');
 const sameName = (a: string, b: string) => keyOf(a) === keyOf(b);
@@ -98,8 +99,8 @@ const memberValues = (input: MemberInput) => ({
   notes: input.notes || null,
 });
 
-export const list = async (q: ListFamilyGroupsQuery) => {
-  const { FamilyGroup, Policy } = tenantModels();
+/** The groups matching the page's search and size filter (the list and the export use this). */
+const groupFilter = async (q: ExportFamilyGroupsQuery) => {
   const filter: Record<string, unknown> = { ...familyScope() };
   if (q.search) {
     const rx = new RegExp(escapeRegex(q.search.trim()), 'i');
@@ -107,7 +108,13 @@ export const list = async (q: ListFamilyGroupsQuery) => {
   }
   if (q.size === 'small') filter['members.2'] = { $exists: false };
   if (q.size === 'large') filter['members.2'] = { $exists: true };
-  if (q.size === 'nopolicies') filter._id = { $nin: await Policy.distinct('familyGroupId', { familyGroupId: { $ne: null } }) };
+  if (q.size === 'nopolicies') filter._id = { $nin: await tenantModels().Policy.distinct('familyGroupId', { familyGroupId: { $ne: null } }) };
+  return filter;
+};
+
+export const list = async (q: ListFamilyGroupsQuery) => {
+  const { FamilyGroup, Policy } = tenantModels();
+  const filter = await groupFilter(q);
   const dir = q.sortDir === 'desc' ? -1 : 1;
   const skip = (q.page - 1) * q.limit;
   const fields = '-phoneKeys -last4Keys -emailKeys -nameKeys';
@@ -177,12 +184,16 @@ export const get = async (id: string) => {
   };
 };
 
-/** Figures for the Family Groups page (all from stored records). */
+/**
+ * Figures for the Family Groups page (all from stored records).
+ * averageSize = all members of the groups this user can see / number of those groups, to one
+ * decimal (5 members in 2 groups = 2.5). Groups with no members count as size 0; no groups = 0.
+ */
 export const summary = async () => {
   const { FamilyGroup, Policy } = tenantModels();
   const mine = await FamilyGroup.find(familyScope()).select('_id').lean();
   const [groups, linked, unassigned] = await Promise.all([
-    FamilyGroup.aggregate<{ families: number; members: number }>([{ $match: familyScope() }, { $group: { _id: null, families: { $sum: 1 }, members: { $sum: { $size: '$members' } } } }]),
+    FamilyGroup.aggregate<{ families: number; members: number }>([{ $match: familyScope() }, { $group: { _id: null, families: { $sum: 1 }, members: { $sum: { $size: { $ifNull: ['$members', []] } } } } }]),
     Policy.countDocuments({ ...policyScope(), familyGroupId: { $in: mine.map((g) => g._id) } }),
     Policy.countDocuments({ ...policyScope(), $or: [{ familyGroupId: null }, { familyGroupId: { $exists: false } }], status: { $ne: 'Cancelled' } }),
   ]);
@@ -191,19 +202,26 @@ export const summary = async () => {
   return { families, members, linkedPolicies: linked, policiesWithoutFamily: unassigned, averageSize: families ? Math.round((members / families) * 10) / 10 : 0 };
 };
 
-/** Rows for the CSV export: one per member (a group without members gets one row). */
-export const exportRows = async () => {
+const EXPORT_GROUPS = 5000;
+/** Rows for the CSV export, with the page's filters and order: one per member (a group without members gets one row). */
+export const exportRows = async (q: ExportFamilyGroupsQuery) => {
   const { FamilyGroup, Policy } = tenantModels();
-  const groups = await FamilyGroup.find(familyScope()).sort({ name: 1 }).limit(5000).lean();
+  const dir = q.sortDir === 'desc' ? -1 : 1;
+  const order: Record<string, 1 | -1> = q.sortBy === 'createdAt' ? { createdAt: dir, _id: 1 } : { name: q.sortBy === 'name' ? dir : 1, _id: 1 };
+  const found = await FamilyGroup.find(await groupFilter(q)).sort(order).collation({ locale: 'en', strength: 2, numericOrdering: true }).limit(EXPORT_GROUPS + 1).lean();
+  const truncated = found.length > EXPORT_GROUPS;
+  const groups = found.slice(0, EXPORT_GROUPS);
   const counts = await Policy.aggregate<{ _id: Types.ObjectId; n: number }>([{ $match: { ...policyScope(), familyGroupId: { $in: groups.map((g) => g._id) } } }, { $group: { _id: '$familyGroupId', n: { $sum: 1 } } }]);
   const policyCount = new Map(counts.map((c) => [c._id.toString(), c.n]));
+  if (q.sortBy === 'members') groups.sort((a, b) => dir * (a.members.length - b.members.length) || a.name.localeCompare(b.name));
+  if (q.sortBy === 'policies') groups.sort((a, b) => dir * ((policyCount.get(a._id.toString()) ?? 0) - (policyCount.get(b._id.toString()) ?? 0)) || a.name.localeCompare(b.name));
   const rows: unknown[][] = [['Family', 'Primary contact', 'Primary mobile', 'Secondary mobile', 'Email', 'Policies', 'Member', 'Relationship', 'Gender', 'Date of birth', 'Member mobile', 'Member email']];
   for (const g of groups) {
     const head = [g.name, g.primaryContactName ?? '', g.primaryContactMobile ?? '', g.secondaryMobile ?? '', g.email ?? '', policyCount.get(g._id.toString()) ?? 0];
     if (!g.members.length) rows.push([...head, '', '', '', '', '', '']);
-    for (const m of g.members) rows.push([...head, m.name, m.relationship, m.gender ?? '', day(m.dateOfBirth), m.mobile ?? '', m.email ?? '']);
+    for (const m of g.members) rows.push([...head, m.name, m.relationship, m.gender ?? '', indiaDay(m.dateOfBirth), m.mobile ?? '', m.email ?? '']);
   }
-  return { rows, truncated: groups.length === 5000 };
+  return { rows, truncated };
 };
 
 /** Links policies to the group, moving them from another group if needed (each move is in the policy history). */

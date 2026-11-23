@@ -13,6 +13,7 @@ import { asyncHandler } from '../../../core/http/asyncHandler.js';
 import { ApiResponse } from '../../../core/http/apiResponse.js';
 import { sendCsv } from '../../../core/http/csv.js';
 import { validate } from '../../../core/middlewares/validate.middleware.js';
+import { requirePermission } from '../../../core/middlewares/tenantContext.middleware.js';
 import { validatedQuery } from '../../../core/http/validatedRequest.js';
 import * as ReportsService from './reports.service.js';
 
@@ -37,6 +38,7 @@ router.get(
 );
 router.get(
   '/:key/export',
+  requirePermission('reports.export'),
   validate({ params: key, query: exportQuery }),
   asyncHandler(async (req: Request, res: Response) => {
     const out = await ReportsService.exportRows(String(req.params.key), validatedQuery<z.infer<typeof exportQuery>>(req).search);

@@ -30,6 +30,8 @@ import { User } from '../../platform/users/user.model.js';
 import { Tenant } from '../../platform/tenants/tenant.model.js';
 import { Subscription } from '../../platform/billing/subscription.model.js';
 import { AiCreditLedger } from '../../platform/extractions/aiCreditLedger.model.js';
+import { indiaDay } from '../../../core/http/csv.js';
+import { NOT_AGENCY_ONLY, agentAmountExpr, agentPaidExpr, ledgerOf } from '../commissions/commission.ledger.js';
 import * as PolicyCredits from '../../platform/extractions/policyCredits.service.js';
 import { currentAgentId, policyScope } from '../policies/policyAccess.js';
 import { effectiveStatus } from '../policies/policy.service.js';
@@ -59,7 +61,7 @@ interface ReportDef {
 }
 
 const rupees = (paise?: number | null) => (paise === null || paise === undefined ? null : Math.round(paise) / 100);
-const day = (d?: Date | string | null) => (d ? new Date(d).toISOString().slice(0, 10) : null);
+const day = (d?: Date | string | null) => (d ? indiaDay(d) : null);
 const month = (d: Date) => d.toISOString().slice(0, 7);
 const FREQ: Record<string, number> = { Monthly: 12, Quarterly: 4, HalfYearly: 2, Yearly: 1, Single: 1 };
 /** Premium for one year of cover (a monthly premium x 12; a single premium counts once). */
@@ -189,16 +191,23 @@ const expectedCommission: ReportDef = {
     const l = await lookups(policies);
     const now = Date.now();
     const rows: Row[] = [];
+    let receivedPaise = 0;
     for (const p of policies) {
       const rec = byPolicy.get(p._id.toString());
-      const rate = rec?.rateBp != null ? rec.rateBp / 100 : (p.commissionPercent ?? null);
+      // An agent sees only their own share: nothing for a commission the agency keeps entirely.
+      if (agentId && rec?.distribution === 'agency') continue;
+      const ledger = rec ? ledgerOf(rec) : null;
+      const agentShare = agentId && ledger?.agent ? rec! : null;
+      const rate = agentShare ? null : rec?.rateBp != null ? rec.rateBp / 100 : (p.commissionPercent ?? null);
       if (!rec && !rate) continue;
       const basis = rec?.premiumPaise ?? p.netPremiumPaise ?? p.premiumPaise;
-      const expectedPaise = rec?.commissionPaise ?? Math.round((basis * (rate ?? 0)) / 100);
+      const expectedPaise = agentShare ? (agentShare.agentGrossPaise ?? 0) : rec?.commissionPaise ?? Math.round((basis * (rate ?? 0)) / 100);
       const due = new Date(p.startDate);
       const age = (now - due.getTime()) / DAY;
       const status = rec?.status ?? 'Estimated';
-      const receivable = status === 'Paid' ? 'Received' : age > 45 ? 'Overdue' : due.getTime() > now ? 'Upcoming' : 'Due';
+      const settled = status === 'Paid' || (agentShare ? ledger?.agent?.status === 'Paid' : ledger?.agency.status === 'Settled');
+      receivedPaise += settled ? expectedPaise : agentShare ? (ledger?.agent?.paidPaise ?? 0) : (ledger?.agency.receivedPaise ?? 0);
+      const receivable = settled ? 'Received' : age > 45 ? 'Overdue' : due.getTime() > now ? 'Upcoming' : 'Due';
       rows.push({
         policyNumber: p.policyNumber,
         customer: l.customer(p.customerId)?.name ?? null,
@@ -207,8 +216,8 @@ const expectedCommission: ReportDef = {
         premium: rupees(basis),
         rate,
         expected: rupees(expectedPaise),
-        tds: rupees(rec?.tdsPaise ?? null),
-        payout: rupees(rec?.payoutPaise ?? null),
+        tds: rupees(agentShare ? (agentShare.agentTdsPaise ?? 0) : (rec?.tdsPaise ?? null)),
+        payout: rupees(agentShare ? ledger!.agent!.payablePaise : (rec?.payoutPaise ?? null)),
         status,
         source: rec ? 'Commission record' : 'Estimated from policy rate',
         expectedMonth: month(due),
@@ -233,12 +242,12 @@ const expectedCommission: ReportDef = {
     for (const r of rows) if (months.has(String(r.expectedMonth))) months.set(String(r.expectedMonth), (months.get(String(r.expectedMonth)) ?? 0) + (Number(r.expected) || 0));
     const byAgent = new Map<string, number>();
     for (const r of rows) byAgent.set(String(r.agent ?? 'No agent'), (byAgent.get(String(r.agent ?? 'No agent')) ?? 0) + (Number(r.expected) || 0));
-    const open = rows.filter((r) => r.status !== 'Paid');
+    const open = rows.filter((r) => r.receivable !== 'Received');
     return {
       rows,
       kpis: [
         { label: 'Expected commission', value: sum(rows, 'expected'), kind: 'money', note: `${rows.length} policies` },
-        { label: 'Received', value: sum(rows.filter((r) => r.status === 'Paid'), 'expected'), kind: 'money' },
+        { label: 'Received', value: receivedPaise / 100, kind: 'money' },
         { label: 'Overdue receivable', value: sum(open.filter((r) => r.receivable === 'Overdue'), 'expected'), kind: 'money', note: 'Not paid 45+ days after the policy started' },
         { label: 'Renewals forecast (90 days)', value: Math.round(renewalForecast) / 100, kind: 'money', note: `${upcoming.length} renewals at their current rate` },
       ],
@@ -431,12 +440,13 @@ const teamPerformance: ReportDef = {
         { $match: { createdBy: { $in: staff.map((s) => s.userId) } } },
         { $group: { _id: '$createdBy', n: { $sum: 1 }, premium: { $sum: '$premiumPaise' }, active: { $sum: { $cond: [{ $and: [{ $eq: ['$status', 'Active'] }, { $gte: ['$endDate', now] }] }, 1, 0] } } } },
       ]),
-      Commission.aggregate<{ _id: { a: Types.ObjectId; s: string }; payout: number }>([{ $match: { agentId: { $in: ids }, status: { $ne: 'Cancelled' } } }, { $group: { _id: { a: '$agentId', s: '$status' }, payout: { $sum: '$payoutPaise' } } }]),
+      Commission.aggregate<{ _id: { a: Types.ObjectId; s: string }; payout: number; paid: number }>([{ $match: { agentId: { $in: ids }, status: { $ne: 'Cancelled' }, ...NOT_AGENCY_ONLY } }, { $group: { _id: { a: '$agentId', s: '$status' }, payout: { $sum: agentAmountExpr }, paid: { $sum: agentPaidExpr } } }]),
       User.find({ _id: { $in: staff.map((s) => s.userId) } }).select('name').lean(),
     ]);
     const pBy = new Map(policyStats.map((p) => [p._id.toString(), p]));
     const cBy = new Map(created.map((p) => [p._id.toString(), p]));
-    const comm = (id: string, statuses: string[]) => commissions.filter((c) => c._id.a.toString() === id && statuses.includes(c._id.s)).reduce((n, c) => n + c.payout, 0);
+    // What was paid through recorded payouts counts as Paid, the rest stays due.
+    const comm = (id: string, statuses: string[]) => commissions.filter((c) => c._id.a.toString() === id).reduce((n, c) => n + (statuses.includes(c._id.s) ? c.payout - c.paid : 0) + (statuses.includes('Paid') ? c.paid : 0), 0);
     const parents = new Map(agents.map((a) => [a.id.toString(), a.name]));
     const userName = new Map(users.map((u) => [u._id.toString(), u.name]));
     const rows: Row[] = [
@@ -636,7 +646,7 @@ export const exportRows = async (key: string, search?: string) => {
   const needle = search?.trim().toLowerCase();
   const rows = needle ? data.rows.filter((row) => r.columns.some((c) => String(row[c.key] ?? '').toLowerCase().includes(needle))) : data.rows;
   return {
-    fileName: `${r.key}-${new Date().toISOString().slice(0, 10)}.csv`,
+    fileName: `${r.key}-${indiaDay(new Date())}.csv`,
     rows: [r.columns.map((c) => (c.kind === 'money' ? `${c.label} (Rs)` : c.label)), ...rows.map((row) => r.columns.map((c) => row[c.key] ?? ''))],
     truncated: data.rows.length >= MAX_ROWS,
   };

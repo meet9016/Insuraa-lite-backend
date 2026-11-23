@@ -23,6 +23,7 @@ import { withTransaction } from '../../../core/db/transaction.js';
 import { User, IUser } from '../users/user.model.js';
 import { Membership } from '../memberships/membership.model.js';
 import { TenantRole, TenantRoleType, hasRoleAtLeast } from '../memberships/roles.js';
+import { Permission, ROLE_PERMISSIONS, overridesFor } from '../memberships/permissions.js';
 import { Tenant, ITenant } from '../tenants/tenant.model.js';
 import * as TenantService from '../tenants/tenant.service.js';
 import { ACCESS_STATES, NOT_READY_STATES } from '../tenants/tenantLifecycle.js';
@@ -61,6 +62,8 @@ export interface Inviter {
   role: TenantRoleType | null;
   name: string;
   actorKind: IAuditLog['actor']['kind'];
+  /** Team page: the inviter's permissions, so an invitation can't give more than they hold. */
+  permissions?: readonly string[];
 }
 
 export type AcceptInput = { token: string } & (
@@ -85,7 +88,7 @@ const sendEmail = async (inv: IInvitation, token: string, tenant: ITenant, invit
 };
 
 /** Creates and emails an invitation. Same response whether or not the email has an account. */
-export const create = async (tenantId: Types.ObjectId, inviter: Inviter, input: { email: string; role: TenantRoleType; agentRef?: Types.ObjectId | null }) => {
+export const create = async (tenantId: Types.ObjectId, inviter: Inviter, input: { email: string; role: TenantRoleType; agentRef?: Types.ObjectId | null; permissions?: Permission[] }) => {
   const email = input.email.toLowerCase().trim();
   const tenant = await Tenant.findById(tenantId).lean();
   if (!tenant) throw ApiError.notFound('Organization not found.');
@@ -96,6 +99,11 @@ export const create = async (tenantId: Types.ObjectId, inviter: Inviter, input: 
   } else if (inviter.role !== null && !hasRoleAtLeast(inviter.role, input.role)) {
     throw ApiError.forbidden('You cannot invite someone with a higher role than your own.');
   }
+  const offered = input.permissions ?? ROLE_PERMISSIONS[input.role];
+  if (inviter.permissions && offered.some((p) => !inviter.permissions!.includes(p))) {
+    throw ApiError.forbidden('You cannot grant permissions you do not have.', 'PERMISSION_ESCALATION');
+  }
+  const overrides = input.permissions ? overridesFor(input.role, input.permissions) : { grants: [], denials: [] };
 
   // Only facts about THIS organization are revealed: already a member / already invited.
   const user = await User.findOne({ email }).select('_id isSuperAdmin platformRole').lean();
@@ -115,6 +123,8 @@ export const create = async (tenantId: Types.ObjectId, inviter: Inviter, input: 
       email,
       role: input.role,
       agentRef: input.agentRef ?? null,
+      permissionGrants: overrides.grants,
+      permissionDenials: overrides.denials,
       invitedBy: inviter.userId,
       tokenHash: hashToken(token),
       expiresAt: new Date(Date.now() + INVITATION_TTL_MS),
@@ -261,12 +271,15 @@ export const accept = async (input: AcceptInput): Promise<{ user: IUser; tenantI
     if (existing) {
       existing.status = 'active';
       existing.role = invitation.role;
+      // A returning member gets what this invitation offers, not their old overrides.
+      existing.permissionGrants = [...(invitation.permissionGrants ?? [])];
+      existing.permissionDenials = [...(invitation.permissionDenials ?? [])];
       existing.invitedBy = invitation.invitedBy;
       existing.joinedAt = now;
       if (invitation.agentRef) existing.agentRef = invitation.agentRef;
       await existing.save({ session });
     } else {
-      await Membership.create([{ userId: user._id, tenantId: tenant._id, role: invitation.role, status: 'active', invitedBy: invitation.invitedBy, joinedAt: now, agentRef: invitation.agentRef ?? null }], { session });
+      await Membership.create([{ userId: user._id, tenantId: tenant._id, role: invitation.role, status: 'active', invitedBy: invitation.invitedBy, joinedAt: now, agentRef: invitation.agentRef ?? null, permissionGrants: [...(invitation.permissionGrants ?? [])], permissionDenials: [...(invitation.permissionDenials ?? [])] }], { session });
     }
     if (invitation.role === TenantRole.OWNER) {
       if (tenant.ownerUserId && !tenant.ownerUserId.equals(user._id)) throw ApiError.conflict('This organization already has an owner.');

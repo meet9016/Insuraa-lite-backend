@@ -14,10 +14,14 @@ import * as TeamService from './team.service.js';
 import { TeamActor } from './team.service.js';
 
 const actorOf = (req: Request): TeamActor => ({ id: new Types.ObjectId(req.auth!.sub), role: req.membership!.role, permissions: req.permissions ?? [] });
-const inviterOf = (req: Request) => ({ userId: new Types.ObjectId(req.auth!.sub), role: req.membership!.role, name: req.user!.name, actorKind: 'user' as const });
+const inviterOf = (req: Request) => ({ userId: new Types.ObjectId(req.auth!.sub), role: req.membership!.role, name: req.user!.name, actorKind: 'user' as const, permissions: req.permissions ?? [] });
 
 export const list = async (req: Request, res: Response): Promise<void> => {
-  ApiResponse.success(res, 'Team members', await TeamService.list(req.tenant!._id));
+  ApiResponse.success(res, 'Team members', await TeamService.list(req.tenant!._id, (req.permissions ?? []).includes('staff.read')));
+};
+
+export const permissionCatalog = async (_req: Request, res: Response): Promise<void> => {
+  ApiResponse.success(res, 'Permission catalogue', TeamService.permissionCatalog());
 };
 
 export const listInvitations = async (req: Request, res: Response): Promise<void> => {

@@ -14,6 +14,7 @@ import { inviteMemberSchema, changeRoleSchema, updatePermissionsSchema } from '.
 const router = Router();
 
 router.get('/', requirePermission('team.read'), asyncHandler(TeamController.list));
+router.get('/permission-catalog', requirePermission('team.read'), asyncHandler(TeamController.permissionCatalog));
 router.get('/invitations', requirePermission('team.read'), asyncHandler(TeamController.listInvitations));
 router.post('/invitations', requirePermission('team.invite'), validate({ body: inviteMemberSchema }), asyncHandler(TeamController.invite));
 router.post('/invitations/:invitationId/resend', requirePermission('team.invite'), asyncHandler(TeamController.resendInvitation));

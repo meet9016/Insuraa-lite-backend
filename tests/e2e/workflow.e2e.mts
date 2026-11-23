@@ -250,12 +250,12 @@ try {
   const rAbc = await call('POST', '/v1/auth/select-tenant', { body: { selectionToken: rahulLogin.json.data.selectionToken, tenantId: abcId } });
   const rahulAbcTok = rAbc.json.data.tokens.accessToken as string;
   check('B: in ABC Rahul has admin permissions', rAbc.json.data.role === 'admin' && rAbc.json.data.permissions.includes('team.invite'));
-  const adminAction = await call('POST', '/v1/app/team/invitations', { token: rahulAbcTok, body: { email: 'helper@abc.test', role: 'viewer' } });
+  const adminAction = await call('POST', '/v1/app/team/invitations', { token: rahulAbcTok, body: { email: 'helper@abc.test', role: 'staff' } });
   check('B: admin-only action works in ABC', adminAction.status === 201, JSON.stringify(adminAction.json));
   const rXyz = await call('POST', '/v1/auth/switch-tenant', { token: rahulAbcTok, body: { tenantId: xyzId } });
   const rahulXyzTok = rXyz.json.data.tokens.accessToken as string;
   check('B: switches to XYZ without logging in again (staff permissions)', rXyz.status === 200 && rXyz.json.data.role === 'staff' && !rXyz.json.data.permissions.includes('team.invite'));
-  const adminInXyz = await call('POST', '/v1/app/team/invitations', { token: rahulXyzTok, body: { email: 'helper@xyz.test', role: 'viewer' } });
+  const adminInXyz = await call('POST', '/v1/app/team/invitations', { token: rahulXyzTok, body: { email: 'helper@xyz.test', role: 'staff' } });
   check('B: the same admin action fails in XYZ', adminInXyz.status === 403 && adminInXyz.json.code === 'PERMISSION_REQUIRED', JSON.stringify(adminInXyz.json));
 
   // ======================= Scenario C: data isolation =======================
@@ -331,7 +331,7 @@ try {
   const susp = await call('GET', '/v1/app/customers', { token: xyzOwnerTok });
   const suspLogin = await call('POST', '/v1/auth/login', { body: { email: 'owner@xyz.test', password: PW.owner } });
   check('D: suspended organization -> old token ended, login 403 ACCOUNT_SUSPENDED', susp.status === 401 && susp.json.code === 'SESSION_REVOKED' && suspLogin.status === 403 && suspLogin.json.code === 'ACCOUNT_SUSPENDED');
-  const suspendedInvite = await call('POST', '/v1/app/team/invitations', { token: rahulXyzTok, body: { email: 'late@xyz.test', role: 'viewer' } });
+  const suspendedInvite = await call('POST', '/v1/app/team/invitations', { token: rahulXyzTok, body: { email: 'late@xyz.test', role: 'staff' } });
   check('D: suspended organization cannot invite (member of another company: 403)', suspendedInvite.status === 403 && suspendedInvite.json.code === 'ACCOUNT_SUSPENDED');
   await call('PATCH', `/v1/platform/tenants/${xyzId}/status`, { token: sa, body: { status: 'active' } });
   xyzOwnerTok = (await call('POST', '/v1/auth/login', { body: { email: 'owner@xyz.test', password: PW.owner } })).json.data?.tokens?.accessToken;

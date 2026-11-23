@@ -7,9 +7,6 @@ import { Types } from 'mongoose';
 import { ApiResponse } from '../../../core/http/apiResponse.js';
 import * as StaffService from './staff.service.js';
 
-export const list = async (_req: Request, res: Response): Promise<void> => {
-  ApiResponse.success(res, 'Staff', await StaffService.list());
-};
 
 export const get = async (req: Request, res: Response): Promise<void> => {
   ApiResponse.success(res, 'Staff member', await StaffService.get(String(req.params.userId)));

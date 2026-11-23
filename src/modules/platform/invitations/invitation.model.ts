@@ -10,6 +10,7 @@
  */
 import { Schema, model, Types, Model } from 'mongoose';
 import { TENANT_ROLES, TenantRoleType } from '../memberships/roles.js';
+import { PERMISSIONS, Permission } from '../memberships/permissions.js';
 
 export const INVITATION_STATUSES = ['PENDING', 'ACCEPTED', 'DECLINED', 'EXPIRED', 'REVOKED'] as const;
 export type InvitationStatus = (typeof INVITATION_STATUSES)[number];
@@ -30,6 +31,9 @@ export interface IInvitation {
   acceptedUserId?: Types.ObjectId | null;
   /** Login for an Agent Master record (agent id); the new membership gets it as agentRef. */
   agentRef?: Types.ObjectId | null;
+  /** Staff: what the Admin chose when inviting; copied to the membership on acceptance. */
+  permissionGrants?: Permission[];
+  permissionDenials?: Permission[];
   emailStatus: 'SENT' | 'FAILED' | 'SKIPPED';
   sendCount: number;
   lastSentAt?: Date | null;
@@ -57,6 +61,8 @@ const invitationSchema = new Schema<IInvitation>(
     revokedAt: { type: Date, default: null },
     acceptedUserId: { type: Schema.Types.ObjectId, ref: 'User', default: null },
     agentRef: { type: Schema.Types.ObjectId, default: null, immutable: true },
+    permissionGrants: { type: [{ type: String, enum: PERMISSIONS }], default: [] },
+    permissionDenials: { type: [{ type: String, enum: PERMISSIONS }], default: [] },
     emailStatus: { type: String, enum: ['SENT', 'FAILED', 'SKIPPED'], default: 'SKIPPED' },
     sendCount: { type: Number, default: 0, min: 0 },
     lastSentAt: { type: Date, default: null },

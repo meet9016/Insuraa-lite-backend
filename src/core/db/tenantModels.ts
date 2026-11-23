@@ -18,8 +18,10 @@ import { insuranceCompanySchema, companyPlanSchema, IInsuranceCompany, ICompanyP
 import { followUpSchema, IFollowUp } from '../../modules/tenant/followups/followUp.model.js';
 import { familyGroupSchema, IFamilyGroup } from '../../modules/tenant/familyGroups/familyGroup.model.js';
 import { commissionSchema, ICommission } from '../../modules/tenant/commissions/commission.model.js';
+import { commissionAllocationSchema, commissionPaymentSchema, ICommissionAllocation, ICommissionPayment } from '../../modules/tenant/commissions/commissionPayment.model.js';
 import { portalLinkSchema, IPortalLink } from '../../modules/tenant/portal/portalLink.model.js';
 import { vaultDocumentSchema, IVaultDocument, documentGrantSchema, IDocumentGrant, documentRequestSchema, IDocumentRequest, documentActivitySchema, IDocumentActivity } from '../../modules/tenant/vault/vault.models.js';
+import { extractionDraftSchema, IExtractionDraft } from '../../modules/tenant/extractions/extractionDraft.model.js';
 import { customerRequestSchema, ICustomerRequest, claimAssistanceSchema, IClaimAssistanceRequest, customerNotificationSchema, ICustomerNotification } from '../../modules/tenant/customerRequests/customerRequests.models.js';
 
 export interface TenantModels {
@@ -32,7 +34,10 @@ export interface TenantModels {
   FollowUp: Model<IFollowUp>;
   FamilyGroup: Model<IFamilyGroup>;
   Commission: Model<ICommission>;
+  CommissionPayment: Model<ICommissionPayment>;
+  CommissionAllocation: Model<ICommissionAllocation>;
   PortalLink: Model<IPortalLink>;
+  ExtractionDraft: Model<IExtractionDraft>;
   // Insuraa Customer app (Phases 4-7)
   VaultDocument: Model<IVaultDocument>;
   DocumentGrant: Model<IDocumentGrant>;
@@ -54,7 +59,10 @@ const SCHEMAS = {
   FollowUp: followUpSchema,
   FamilyGroup: familyGroupSchema,
   Commission: commissionSchema,
+  CommissionPayment: commissionPaymentSchema,
+  CommissionAllocation: commissionAllocationSchema,
   PortalLink: portalLinkSchema,
+  ExtractionDraft: extractionDraftSchema,
   VaultDocument: vaultDocumentSchema,
   DocumentGrant: documentGrantSchema,
   DocumentRequest: documentRequestSchema,
@@ -83,7 +91,10 @@ export const modelsFor = (connection: Connection): TenantModels => {
     FollowUp: build('FollowUp'),
     FamilyGroup: build('FamilyGroup'),
     Commission: build('Commission'),
+    CommissionPayment: build('CommissionPayment'),
+    CommissionAllocation: build('CommissionAllocation'),
     PortalLink: build('PortalLink'),
+    ExtractionDraft: build('ExtractionDraft'),
     VaultDocument: build('VaultDocument'),
     DocumentGrant: build('DocumentGrant'),
     DocumentRequest: build('DocumentRequest'),

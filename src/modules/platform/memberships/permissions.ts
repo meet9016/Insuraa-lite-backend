@@ -45,15 +45,19 @@ export const PERMISSIONS = [
   'policies.delete',
   'policies.assign',
   'policies.team',
+  'policies.export',
   'agents.read',
   'agents.manage',
   'followups.read',
   'followups.manage',
   'familyGroups.read',
   'familyGroups.manage',
+  'familyGroups.export',
   'commissions.read',
   'commissions.manage',
   'commissions.approve',
+  'commissions.export',
+  'reports.export',
   'claims.read',
   'claims.create',
   'claims.update',
@@ -69,12 +73,13 @@ export const PERMISSIONS = [
 ] as const;
 export type Permission = (typeof PERMISSIONS)[number];
 
-const VIEWER: Permission[] = ['customers.read', 'policies.read', 'claims.read', 'staff.read', 'team.read', 'followups.read', 'familyGroups.read'];
+// Exports were open to everyone who could read the data, so these defaults keep that access.
+const VIEWER: Permission[] = ['customers.read', 'policies.read', 'policies.export', 'claims.read', 'staff.read', 'team.read', 'followups.read', 'familyGroups.read', 'familyGroups.export', 'reports.export'];
 const STAFF: Permission[] = [...VIEWER, 'customers.create', 'customers.update', 'customers.appInvite', 'documents.request', 'documents.sharedRead', 'customerRequests.read', 'customerRequests.manage', 'policies.create', 'policies.update', 'claims.create', 'claims.update', 'followups.manage', 'familyGroups.manage'];
-const MANAGER: Permission[] = [...STAFF, 'customers.delete', 'policies.delete', 'claims.decide', 'staff.update', 'policies.assign', 'agents.read', 'commissions.read', 'commissions.manage'];
+const MANAGER: Permission[] = [...STAFF, 'customers.delete', 'policies.delete', 'claims.decide', 'staff.update', 'policies.assign', 'agents.read', 'commissions.read', 'commissions.manage', 'commissions.export'];
 const ADMIN: Permission[] = [...MANAGER, 'team.invite', 'team.manage', 'billing.read', 'settings.manage', 'agents.manage', 'commissions.approve'];
 /** Agents: their own (and their sub-agents') policies, customers, families and follow-ups; their own commission records. */
-const AGENT: Permission[] = ['policies.read', 'policies.create', 'policies.team', 'customers.read', 'customers.create', 'customers.update', 'customers.appInvite', 'documents.request', 'documents.sharedRead', 'customerRequests.read', 'customerRequests.manage', 'familyGroups.read', 'familyGroups.manage', 'followups.read', 'followups.manage', 'commissions.read'];
+const AGENT: Permission[] = ['policies.read', 'policies.create', 'policies.team', 'customers.read', 'customers.create', 'customers.update', 'customers.appInvite', 'documents.request', 'documents.sharedRead', 'customerRequests.read', 'customerRequests.manage', 'familyGroups.read', 'familyGroups.manage', 'followups.read', 'followups.manage', 'commissions.read', 'policies.export', 'familyGroups.export', 'commissions.export', 'reports.export'];
 /** The most an agent can ever hold (an admin may also let them correct their own policies). */
 export const AGENT_GRANTABLE: readonly Permission[] = [...AGENT, 'policies.update'];
 
@@ -101,3 +106,31 @@ export const effectivePermissions = (
   if (role === 'agent') for (const p of result) if (!AGENT_GRANTABLE.includes(p)) result.delete(p);
   return [...result].sort();
 };
+
+/** The grants and denials that give this role exactly the selected permissions. */
+export const overridesFor = (role: TenantRoleType, selected: readonly Permission[]) => {
+  const defaults = ROLE_PERMISSIONS[role] ?? [];
+  return {
+    grants: [...new Set(selected)].filter((p) => !defaults.includes(p)),
+    denials: defaults.filter((p) => !selected.includes(p)),
+  };
+};
+
+/**
+ * What an Admin chooses for a Staff member, by module and action (the one list the app's
+ * permission screen shows). An action can stand for several permissions that always go together.
+ */
+export const PERMISSION_MODULES: readonly { key: string; label: string; actions: readonly { label: string; permissions: readonly Permission[] }[] }[] = [
+  { key: 'customers', label: 'Customers', actions: [{ label: 'View', permissions: ['customers.read'] }, { label: 'Add', permissions: ['customers.create'] }, { label: 'Edit', permissions: ['customers.update'] }, { label: 'Delete', permissions: ['customers.delete'] }, { label: 'Invite to app', permissions: ['customers.appInvite'] }] },
+  { key: 'policies', label: 'Policies', actions: [{ label: 'View', permissions: ['policies.read'] }, { label: 'Add', permissions: ['policies.create'] }, { label: 'Edit', permissions: ['policies.update'] }, { label: 'Delete', permissions: ['policies.delete'] }, { label: 'Assign agent', permissions: ['policies.assign'] }, { label: 'Export', permissions: ['policies.export'] }] },
+  { key: 'followups', label: 'Follow-ups', actions: [{ label: 'View', permissions: ['followups.read'] }, { label: 'Manage', permissions: ['followups.manage'] }] },
+  { key: 'familyGroups', label: 'Family groups', actions: [{ label: 'View', permissions: ['familyGroups.read'] }, { label: 'Manage', permissions: ['familyGroups.manage'] }, { label: 'Export', permissions: ['familyGroups.export'] }] },
+  { key: 'commissions', label: 'Commissions', actions: [{ label: 'View', permissions: ['commissions.read'] }, { label: 'Manage', permissions: ['commissions.manage'] }, { label: 'Approve', permissions: ['commissions.approve'] }, { label: 'Export', permissions: ['commissions.export'] }] },
+  { key: 'claims', label: 'Claims', actions: [{ label: 'View', permissions: ['claims.read'] }, { label: 'Add', permissions: ['claims.create'] }, { label: 'Edit', permissions: ['claims.update'] }, { label: 'Decide', permissions: ['claims.decide'] }] },
+  { key: 'customerRequests', label: 'Customer requests and documents', actions: [{ label: 'View requests', permissions: ['customerRequests.read'] }, { label: 'Handle requests', permissions: ['customerRequests.manage'] }, { label: 'Request documents', permissions: ['documents.request'] }, { label: 'Open shared documents', permissions: ['documents.sharedRead'] }] },
+  { key: 'agents', label: 'Agents', actions: [{ label: 'View', permissions: ['agents.read'] }, { label: 'Manage', permissions: ['agents.manage'] }] },
+  { key: 'team', label: 'Staff and team', actions: [{ label: 'View', permissions: ['team.read', 'staff.read'] }, { label: 'Invite', permissions: ['team.invite'] }, { label: 'Edit profiles', permissions: ['staff.update'] }, { label: 'Manage access', permissions: ['team.manage'] }] },
+  { key: 'reports', label: 'Reports', actions: [{ label: 'Export', permissions: ['reports.export'] }] },
+  { key: 'billing', label: 'Billing', actions: [{ label: 'View', permissions: ['billing.read'] }] },
+  { key: 'settings', label: 'Company settings', actions: [{ label: 'Manage', permissions: ['settings.manage'] }] },
+];

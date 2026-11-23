@@ -97,6 +97,7 @@ test('isBackgroundRequest: only the extraction status poll', () => {
   const req = (method: string, originalUrl: string) => ({ method, originalUrl }) as never;
   assert.equal(Ctx.isBackgroundRequest(req('GET', '/api/v1/app/policy-extractions/6650f0c2a1b2c3d4e5f60718')), true);
   assert.equal(Ctx.isBackgroundRequest(req('GET', '/api/v1/app/policy-extractions/6650f0c2a1b2c3d4e5f60718?x=1')), true);
+  assert.equal(Ctx.isBackgroundRequest(req('GET', '/api/v1/app/policy-extractions?view=active&limit=1')), true, 'the status pill');
   assert.equal(Ctx.isBackgroundRequest(req('GET', '/api/v1/app/policy-extractions/6650f0c2a1b2c3d4e5f60718/document')), false);
   assert.equal(Ctx.isBackgroundRequest(req('POST', '/api/v1/app/policy-extractions')), false);
   assert.equal(Ctx.isBackgroundRequest(req('GET', '/api/v1/app/customers')), false);

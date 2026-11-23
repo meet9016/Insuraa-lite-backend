@@ -81,9 +81,9 @@ export const resolveModels = async (tenant: ITenant): Promise<TenantModels> => {
 
 /**
  * Requests the app sends on its own while the user waits, which say nothing new about usage:
- * the AI extraction status poll (GET /app/policy-extractions/:id, every few seconds while a PDF is read).
+ * the AI extraction status polls (GET /app/policy-extractions and /:id, while a PDF is read).
  */
-const BACKGROUND_GETS = [/\/v1\/app\/policy-extractions\/[^/]+\/?$/];
+const BACKGROUND_GETS = [/\/v1\/app\/policy-extractions(\/[^/]+)?\/?$/];
 export const isBackgroundRequest = (req: Request): boolean => {
   if (req.method !== 'GET' && req.method !== 'HEAD') return false;
   const path = req.originalUrl.split('?')[0];

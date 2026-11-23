@@ -26,6 +26,7 @@ import { escapeRegex } from '../../../core/validation/common.js';
 import { parseMobile } from '../../../core/validation/contact.js';
 import { Membership } from '../../platform/memberships/membership.model.js';
 import { Invitation } from '../../platform/invitations/invitation.model.js';
+import { NOT_AGENCY_ONLY, agentAmountExpr, agentPaidExpr } from '../commissions/commission.ledger.js';
 import * as InvitationService from '../../platform/invitations/invitation.service.js';
 import { Inviter } from '../../platform/invitations/invitation.service.js';
 import * as TenantService from '../../platform/tenants/tenant.service.js';
@@ -92,15 +93,21 @@ const figures = async (ids: Types.ObjectId[]) => {
       { $match: { agentId: { $in: ids } } },
       { $group: { _id: '$agentId', count: { $sum: 1 }, premium: { $sum: '$premiumPaise' }, active: { $sum: { $cond: [{ $and: [{ $eq: ['$status', 'Active'] }, { $gte: ['$endDate', new Date()] }] }, 1, 0] } } } },
     ]),
-    Commission.aggregate<{ _id: { agentId: Types.ObjectId; status: string }; payout: number; count: number }>([
-      { $match: { agentId: { $in: ids }, status: { $ne: 'Cancelled' } } },
-      { $group: { _id: { agentId: '$agentId', status: '$status' }, payout: { $sum: '$payoutPaise' }, count: { $sum: 1 } } },
+    Commission.aggregate<{ _id: { agentId: Types.ObjectId; status: string }; payout: number; paid: number; count: number }>([
+      { $match: { agentId: { $in: ids }, status: { $ne: 'Cancelled' }, ...NOT_AGENCY_ONLY } },
+      { $group: { _id: { agentId: '$agentId', status: '$status' }, payout: { $sum: agentAmountExpr }, paid: { $sum: agentPaidExpr }, count: { $sum: 1 } } },
     ]),
   ]);
   const out = new Map<string, Stats>();
   const entry = (id: string) => out.get(id) ?? out.set(id, { policies: 0, activePolicies: 0, premiumPaise: 0, commission: {} }).get(id)!;
   for (const p of policies) Object.assign(entry(p._id.toString()), { policies: p.count, activePolicies: p.active, premiumPaise: p.premium });
-  for (const c of commissions) entry(c._id.agentId.toString()).commission[c._id.status] = { count: c.count, payoutPaise: c.payout };
+  for (const c of commissions) {
+    // What was paid through recorded payouts counts as Paid, the rest stays due.
+    const figures = entry(c._id.agentId.toString()).commission;
+    const before = figures[c._id.status];
+    figures[c._id.status] = { count: (before?.count ?? 0) + c.count, payoutPaise: (before?.payoutPaise ?? 0) + c.payout - c.paid };
+    if (c.paid) figures.Paid = { count: figures.Paid?.count ?? 0, payoutPaise: (figures.Paid?.payoutPaise ?? 0) + c.paid };
+  }
   return out;
 };
 
@@ -353,10 +360,12 @@ export const myDashboard = async (): Promise<AgentDashboard> => {
     Policy.aggregate<{ p: number }>([{ $match: scope }, { $group: { _id: null, p: { $sum: '$premiumPaise' } } }]),
     Policy.countDocuments({ agentId }),
     followUpCounts(),
-    Commission.aggregate<{ _id: string; payout: number }>([{ $match: { agentId, status: { $ne: 'Cancelled' } } }, { $group: { _id: '$status', payout: { $sum: '$payoutPaise' } } }]),
+    Commission.aggregate<{ _id: string; payout: number; paid: number }>([{ $match: { agentId, status: { $ne: 'Cancelled' }, ...NOT_AGENCY_ONLY } }, { $group: { _id: '$status', payout: { $sum: agentAmountExpr }, paid: { $sum: agentPaidExpr } } }]),
     StaffProfile.countDocuments({ parentAgentId: agentId }),
   ]);
-  const byStatus = new Map(commission.map((c) => [c._id, c.payout]));
+  const paidThroughPayouts = commission.reduce((n, c) => n + c.paid, 0);
+  const byStatus = new Map(commission.map((c) => [c._id, c.payout - c.paid]));
+  byStatus.set('Paid', (byStatus.get('Paid') ?? 0) + paidThroughPayouts);
   return {
     policies: { total, active, renewalsDue30: renewals, premiumPaise: premium[0]?.p ?? 0, mine, team: total - mine },
     followUps,

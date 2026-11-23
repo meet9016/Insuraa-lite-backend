@@ -30,3 +30,13 @@ export const ROLE_RANK: Record<TenantRoleType, number> = {
 
 export const hasRoleAtLeast = (role: TenantRoleType, min: TenantRoleType): boolean =>
   ROLE_RANK[role] >= ROLE_RANK[min];
+
+/**
+ * The three roles people work with: Admin, Staff and Agent. Only these can be given from now on.
+ * The owner is the company's Admin account. Older "manager" and "viewer" memberships stay stored
+ * with the access they already have, and count as Staff.
+ */
+export const ASSIGNABLE_ROLES = ['admin', 'staff', 'agent'] as const;
+export type RoleGroup = (typeof ASSIGNABLE_ROLES)[number];
+
+export const roleGroup = (role: TenantRoleType): RoleGroup => (role === 'owner' || role === 'admin' ? 'admin' : role === 'agent' ? 'agent' : 'staff');

@@ -8,7 +8,8 @@
  * - refundJob(): its own transaction: the ledger refund row (unique per job), the credit back to
  *   whoever paid (the job's credit.membershipId) and the job's refundedAt, together. A second call
  *   for the same job changes nothing.
- * Refund rules (who gets one) are decided by the worker/service (see REFUNDABLE in errors.ts).
+ *   A settled job (its result is safely stored as a draft) is never refunded.
+ * Refund rules (who gets one) are decided by the worker/service (see errors.ts).
  */
 import { ClientSession, Types } from 'mongoose';
 import { withTransaction } from '../../../core/db/transaction.js';
@@ -32,7 +33,7 @@ export const refundJob = async (jobId: Types.ObjectId, reason: string): Promise<
   try {
     return await withTransaction(async (session) => {
       const job = await ExtractionJob.findById(jobId).select('tenantId createdBy credit').session(session).lean();
-      if (!job?.credit?.chargedAt || job.credit.refundedAt) return false;
+      if (!job?.credit?.chargedAt || job.credit.refundedAt || job.credit.settledAt) return false;
       const debited = await AiCreditLedger.exists({ jobId, kind: 'debit' }).session(session);
       if (!debited) return false;
       const membershipId = job.credit.membershipId ?? null;

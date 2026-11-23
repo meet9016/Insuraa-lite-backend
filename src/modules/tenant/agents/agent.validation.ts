@@ -5,26 +5,20 @@
  */
 import { z } from 'zod';
 import { objectId } from '../../../core/validation/common.js';
-import { parseMobile } from '../../../core/validation/contact.js';
+import { notFutureDate, optionalPincode, storedMobile } from '../../../core/validation/fields.js';
 import { EMPLOYMENT_STATUSES } from '../staff/staffProfile.model.js';
 
-/** Empty, or a 10-digit Indian mobile (starts 6-9; +91 / 0 and spaces or dashes allowed), stored as the 10 digits. */
-const mobile = z
-  .string()
-  .trim()
-  .transform((v) => (v ? parseMobile(v)?.digits ?? v : ''))
-  .refine((v) => v === '' || /^[6-9]\d{9}$/.test(v), 'Enter a valid 10-digit mobile number');
 const email = z.string().trim().toLowerCase().email('Enter a valid email').max(120).or(z.literal(''));
 
 const profileFields = {
   firstName: z.string().trim().min(1, 'Enter the first name').max(60),
   lastName: z.string().trim().max(60),
   contactEmail: email,
-  pincode: z.string().trim().regex(/^(\d{6})?$/, 'Enter a 6-digit pincode'),
+  pincode: optionalPincode,
   agentCode: z.string().trim().max(40).regex(/^[A-Za-z0-9/_-]*$/, 'Use letters, digits, / _ or -'),
-  workPhone: mobile,
+  workPhone: storedMobile,
   address: z.string().trim().max(300),
-  joiningDate: z.string().date('Use YYYY-MM-DD').or(z.literal('')),
+  joiningDate: notFutureDate.or(z.literal('')),
   designation: z.string().trim().max(100),
   branch: z.string().trim().max(100),
   employmentStatus: z.enum(EMPLOYMENT_STATUSES),

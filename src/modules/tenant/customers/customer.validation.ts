@@ -3,6 +3,7 @@
  * Unknown fields (including tenantId) are stripped from the body.
  */
 import { z } from 'zod';
+import { mobileOrMasked, notFutureDate, optionalPincode } from '../../../core/validation/fields.js';
 
 /** Optional email: a valid address, or empty / left out (policy PDFs often mask it). */
 const optionalEmail = z.union([z.string().trim().toLowerCase().email('Enter a valid email or leave it empty'), z.literal('')]).optional();
@@ -14,7 +15,7 @@ export const MARITAL_STATUSES = ['Single', 'Married', 'Divorced', 'Widowed'] as 
 
 export const createCustomerSchema = z.object({
   /** Shown name: the person's full name, or the company name for a corporate customer. */
-  name: z.string().min(2, 'Name must be at least 2 characters'),
+  name: z.string().trim().min(2, 'Name must be at least 2 characters').max(150),
   customerType: z.enum(CUSTOMER_TYPES).optional(),
   firstName: optText(80),
   middleName: optText(80),
@@ -31,7 +32,8 @@ export const createCustomerSchema = z.object({
   /** Staff only: the agent this customer belongs to (null: the company). */
   agentId: z.string().regex(/^[a-f0-9]{24}$/i, 'Invalid agent').nullable().optional(),
   email: optionalEmail.transform((v) => v || undefined),
-  phone: z.string().min(7, 'Phone number must be at least 7 digits'),
+  /** A full Indian mobile, or masked as printed on a policy PDF. */
+  phone: mobileOrMasked,
   /** PAN (optional): 5 letters, 4 digits, 1 letter; an empty value removes it on update. */
   pan: z
     .string()
@@ -40,19 +42,19 @@ export const createCustomerSchema = z.object({
     .regex(/^([A-Z]{5}[0-9]{4}[A-Z])?$/, 'Enter a valid PAN (e.g. ABCDE1234F)')
     .optional()
     .transform((v) => v || undefined),
-  dateOfBirth: z.string().optional(),
+  dateOfBirth: notFutureDate.or(z.literal('')).optional(),
   gender: z.enum(['Male', 'Female', 'Other']).optional(),
   address: z
     .object({
-      street: z.string().optional(),
-      city: z.string().optional(),
-      state: z.string().optional(),
-      zipCode: z.string().optional(),
-      country: z.string().optional(),
+      street: optText(300),
+      city: optText(100),
+      state: optText(100),
+      zipCode: optionalPincode.optional(),
+      country: optText(60),
     })
     .optional(),
   status: z.enum(['Lead', 'Active', 'Inactive']).default('Active'),
-  notes: z.string().optional(),
+  notes: optText(2000),
 });
 
 /** Update: an empty email removes it. */

@@ -22,6 +22,7 @@
 import crypto from 'node:crypto';
 import { Types } from 'mongoose';
 import { ApiError } from '../../../core/http/apiError.js';
+import { indiaDay } from '../../../core/http/csv.js';
 import { tenantModels } from '../../../core/db/tenantModels.js';
 import { attachUsers } from '../../../core/db/creators.js';
 import { getContext } from '../../../core/context/requestContext.js';
@@ -186,15 +187,18 @@ export const create = async (input: CreatePolicyInput, userId: Types.ObjectId) =
   let documentId: string | null = null;
   if (extractionJobId) {
     extraction = await ExtractionService.claimForSave(extractionJobId, tenantId, userId, owner);
-    if (!extraction.documentPath) {
-      await ExtractionService.releaseSave(extraction.job._id, owner);
-      throw ApiError.conflict('The uploaded PDF is no longer available on this server. Upload it again.', 'DOCUMENT_UNAVAILABLE');
-    }
-    try {
-      documentId = await getDocumentStore().saveCopy(tenantId.toString(), extraction.documentPath);
-    } catch (error) {
-      await ExtractionService.releaseSave(extraction.job._id, owner);
-      throw error;
+    documentId = extraction.documentId;
+    if (!documentId) {
+      if (!extraction.documentPath) {
+        await ExtractionService.releaseSave(extraction.job._id, owner);
+        throw ApiError.conflict('The uploaded PDF is no longer available on this server. Upload it again.', 'DOCUMENT_UNAVAILABLE');
+      }
+      try {
+        documentId = await getDocumentStore().saveCopy(tenantId.toString(), extraction.documentPath);
+      } catch (error) {
+        await ExtractionService.releaseSave(extraction.job._id, owner);
+        throw error;
+      }
     }
     const job = extraction.job;
     draft.documents = [{ documentId, fileName: job.file.name, sizeBytes: job.file.sizeBytes, sha256: job.file.sha256, pages: job.pages?.original ?? null, uploadedAt: job.createdAt, uploadedBy: userId }];
@@ -204,7 +208,8 @@ export const create = async (input: CreatePolicyInput, userId: Types.ObjectId) =
   // Policy quota: one slot per created policy, taken atomically BEFORE the policy is written.
   // It is given back only if the policy could not be created; deleting a policy later does not.
   const undo = async () => {
-    if (documentId) await getDocumentStore().remove(tenantId.toString(), documentId).catch(() => undefined);
+    // The draft's own document stays for the next try; only a copy made for this save is removed.
+    if (documentId && documentId !== extraction?.documentId) await getDocumentStore().remove(tenantId.toString(), documentId).catch(() => undefined);
     if (extraction) await ExtractionService.releaseSave(extraction.job._id, owner);
   };
   try {
@@ -360,15 +365,20 @@ export const list = async (q: ListPoliciesQuery) => {
 
 export const EXPORT_LIMIT = 10_000;
 const rupees = (paise?: number | null) => (paise === null || paise === undefined ? '' : (paise / 100).toFixed(2));
-const day = (d?: Date | null) => (d ? new Date(d).toISOString().slice(0, 10) : '');
+const day = indiaDay;
 
-/** The filtered policies as spreadsheet rows (header first); at most EXPORT_LIMIT rows. */
+/** The filtered policies as spreadsheet rows (header first), in the table's order; at most EXPORT_LIMIT rows. */
 export const exportRows = async (q: PolicyFilters): Promise<{ rows: (string | number)[][]; truncated: boolean }> => {
   await ensurePolicyTypeCodes();
   const { Policy } = tenantModels();
   const filter = await buildFilter(q);
-  const found = await Policy.find(filter).select('-history -documents').sort({ createdAt: -1 }).limit(EXPORT_LIMIT + 1).lean();
+  // The shown status is worked out, so that sort is done here (same order as the table).
+  const dir = q.sortDir === 'desc' ? -1 : 1;
+  const query = q.sortBy && q.sortBy !== 'status' ? Policy.find(filter).sort({ [q.sortBy]: dir, _id: 1 }).collation({ locale: 'en', strength: 2, numericOrdering: true }) : Policy.find(filter).sort({ createdAt: -1 });
+  let found = await query.select('-history -documents').limit(q.sortBy === 'status' ? 0 : EXPORT_LIMIT + 1).lean();
   const truncated = found.length > EXPORT_LIMIT;
+  // Sorted before the file is cut, so a very long list keeps the rows the table shows first.
+  if (q.sortBy === 'status') found = found.sort((a, b) => dir * ((STATUS_ORDER[effectiveStatus(a)] ?? 9) - (STATUS_ORDER[effectiveStatus(b)] ?? 9)) || b.createdAt.getTime() - a.createdAt.getTime());
   const policies = await decorate(found.slice(0, EXPORT_LIMIT));
   const header = ['Policy number', 'Insured name', 'Mobile', 'Email', 'Insurance company', 'Product', 'Sub-product', 'Plan', 'Plan type', 'Status', 'Agent', 'Agent code', 'Broker', 'IMD name', 'TPA', 'Reference by', 'Family group', 'Sum insured', 'Net premium', 'Gross premium', 'OD premium', 'Add-on premium', 'Registration number', 'Issue date', 'Start date', 'End date', 'Created'];
   const rows = policies.map((p) => {

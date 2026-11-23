@@ -3,7 +3,6 @@
  * come from the token (tenantContext), never from the request. Every job lookup is limited to the
  * job's creator in that company.
  */
-import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import { NextFunction, Request, Response } from 'express';
 import { Types } from 'mongoose';
@@ -13,6 +12,8 @@ import * as ExtractionService from '../../platform/extractions/extraction.servic
 import { toPublicJob } from '../../platform/extractions/extraction.service.js';
 import { buildPolicyPrefill } from './prefill.js';
 import { AutoSaveBody, saveFromExtraction } from './autoSetup.service.js';
+import { validatedQuery } from '../../../core/http/validatedRequest.js';
+import { ListExtractionsQuery } from './extraction.validation.js';
 
 const IDEMPOTENCY = /^[A-Za-z0-9_-]{8,100}$/;
 
@@ -54,6 +55,12 @@ export const submit = async (req: Request, res: Response): Promise<void> => {
   }
 };
 
+export const list = async (req: Request, res: Response): Promise<void> => {
+  const { tenantId, userId } = ids(req);
+  const r = await ExtractionService.list(tenantId, userId, validatedQuery<ListExtractionsQuery>(req));
+  ApiResponse.success(res, 'Policy readings', { jobs: r.jobs, counts: r.counts }, { page: r.page, limit: r.limit, total: r.total, totalPages: r.totalPages });
+};
+
 export const get = async (req: Request, res: Response): Promise<void> => {
   const { tenantId, userId } = ids(req);
   const job = await ExtractionService.get(String(req.params.id), tenantId, userId);
@@ -63,7 +70,24 @@ export const get = async (req: Request, res: Response): Promise<void> => {
   ApiResponse.success(res, 'Extraction', { ...pub, form });
 };
 
-/** The uploaded PDF, shown beside the policy form while it is reviewed (creator only, until saved or expired). */
+/** The user's corrections on the draft. Never runs the AI again. */
+export const saveReview = async (req: Request, res: Response): Promise<void> => {
+  const { tenantId, userId } = ids(req);
+  ApiResponse.success(res, 'Draft saved', toPublicJob(await ExtractionService.saveReview(String(req.params.id), tenantId, userId, req.body.values)));
+};
+
+export const retry = async (req: Request, res: Response): Promise<void> => {
+  const { tenantId, userId } = ids(req);
+  ApiResponse.created(res, 'Reading it again.', toPublicJob(await ExtractionService.retry(String(req.params.id), tenantId, userId, req.membership!)));
+};
+
+export const remove = async (req: Request, res: Response): Promise<void> => {
+  const { tenantId, userId } = ids(req);
+  await ExtractionService.removeJob(String(req.params.id), tenantId, userId);
+  ApiResponse.success(res, 'Removed');
+};
+
+/** The uploaded PDF, shown beside the policy form while it is reviewed (creator only, until saved). */
 export const document = async (req: Request, res: Response): Promise<void> => {
   const { tenantId, userId } = ids(req);
   const doc = await ExtractionService.documentForReview(String(req.params.id), tenantId, userId);
@@ -72,9 +96,8 @@ export const document = async (req: Request, res: Response): Promise<void> => {
   res.setHeader('Content-Disposition', `inline; filename="${doc.fileName.replace(/[^\w.\- ]+/g, '_')}"`);
   res.setHeader('Cache-Control', 'private, no-store');
   res.setHeader('X-Content-Type-Options', 'nosniff');
-  const stream = fs.createReadStream(doc.path);
-  stream.on('error', () => res.destroy());
-  stream.pipe(res);
+  doc.stream.on('error', () => res.destroy());
+  doc.stream.pipe(res);
 };
 
 export const cancel = async (req: Request, res: Response): Promise<void> => {

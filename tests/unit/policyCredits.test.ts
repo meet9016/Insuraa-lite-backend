@@ -262,7 +262,7 @@ test('8. a failed AI reading gives the credit back to the agent who paid (and to
   assert.equal((await agentCredits(agent)).used, 1, 'charged while reading');
   const job = await finish(agent, res.json.data.id);
   assert.equal(job.status, 'FAILED');
-  assert.deepEqual(job.credit, { charged: true, refunded: true });
+  assert.deepEqual(job.credit, { charged: true, refunded: true, settled: false });
   assert.deepEqual(await agentCredits(agent), { allocated: 5, used: 0, remaining: 5, low: true });
   const view = await pool(owner);
   assert.deepEqual([view.used, view.usedByAgents, view.unallocated], [0, 0, 95]);

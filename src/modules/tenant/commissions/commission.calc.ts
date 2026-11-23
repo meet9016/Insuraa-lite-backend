@@ -2,7 +2,7 @@
  * Commission arithmetic in whole paise and basis points (1% = 100 bp), with BigInt so large
  * premiums never lose precision. Rounding: half up to the nearest paisa.
  *
- *   commission = premium x rate / 100      (Percentage)   or the fixed amount (Fixed)
+ *   commission = premium x rate / 100      (Percentage)   or the entered amount (Fixed, Manual, Override)
  *   TDS        = commission x TDS rate / 100
  *   payout     = commission - TDS
  *
@@ -10,7 +10,7 @@
  */
 export interface CommissionInput {
   premiumPaise: number;
-  calculation: 'Percentage' | 'Fixed';
+  calculation: 'Percentage' | 'Fixed' | 'Manual' | 'Override';
   rateBp?: number | null;
   fixedPaise?: number | null;
   tdsBp: number;
@@ -35,7 +35,14 @@ export const percentToBp = (percent: number): number | null => {
 };
 
 export const calculate = (input: CommissionInput): CommissionResult => {
-  const commissionPaise = input.calculation === 'Fixed' ? (input.fixedPaise ?? 0) : applyBp(input.premiumPaise, input.rateBp ?? 0);
+  const commissionPaise = input.calculation === 'Percentage' ? applyBp(input.premiumPaise, input.rateBp ?? 0) : (input.fixedPaise ?? 0);
   const tdsPaise = applyBp(commissionPaise, input.tdsBp);
   return { commissionPaise, tdsPaise, payoutPaise: commissionPaise - tdsPaise };
+};
+
+/** The agent's part of the commission: a percentage of it, or an entered amount; then the agent's TDS. */
+export const distribute = (input: { commissionPaise: number; type: 'Percentage' | 'Fixed' | 'Manual'; shareBp?: number | null; fixedPaise?: number | null; tdsBp: number }) => {
+  const agentGrossPaise = input.type === 'Percentage' ? applyBp(input.commissionPaise, input.shareBp ?? 0) : (input.fixedPaise ?? 0);
+  const agentTdsPaise = applyBp(agentGrossPaise, input.tdsBp);
+  return { agentGrossPaise, agentTdsPaise, agentNetPaise: agentGrossPaise - agentTdsPaise, agencyRetainedPaise: input.commissionPaise - agentGrossPaise };
 };

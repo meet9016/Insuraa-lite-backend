@@ -1,6 +1,6 @@
 /**
- * Routes for the staff directory, mounted at /api/v1/app/staff behind tenantContext.
- * staff.read to view, staff.update to edit a member's organization profile.
+ * Routes for a member's organization profile, mounted at /api/v1/app/staff behind tenantContext.
+ * staff.read to view one, staff.update to edit it. The list of people is GET /app/team.
  */
 import { Router } from 'express';
 import { asyncHandler } from '../../../core/http/asyncHandler.js';
@@ -11,7 +11,6 @@ import { updateStaffProfileSchema } from './staff.validation.js';
 
 const router = Router();
 
-router.get('/', requirePermission('staff.read'), asyncHandler(StaffController.list));
 router.get('/:userId', requirePermission('staff.read'), asyncHandler(StaffController.get));
 router.put('/:userId/profile', requirePermission('staff.update'), validate({ body: updateStaffProfileSchema }), asyncHandler(StaffController.updateProfile));
 

@@ -23,7 +23,7 @@ const agentsFromUploadOnly: RequestHandler = (req, _res, next) =>
 
 router.get('/', requirePermission('policies.read'), validate({ query: listPoliciesQuerySchema }), asyncHandler(PolicyController.list));
 router.get('/summary', requirePermission('policies.read'), asyncHandler(PolicyController.summary));
-router.get('/export', requirePermission('policies.read'), validate({ query: exportPoliciesQuerySchema }), asyncHandler(PolicyController.exportCsv));
+router.get('/export', requirePermission('policies.read'), requirePermission('policies.export'), validate({ query: exportPoliciesQuerySchema }), asyncHandler(PolicyController.exportCsv));
 router.get('/:id', requirePermission('policies.read'), asyncHandler(PolicyController.get));
 // An attached policy PDF (only a document listed on this company's policy).
 router.get('/:id/documents/:documentId', requirePermission('policies.read'), asyncHandler(PolicyController.document));

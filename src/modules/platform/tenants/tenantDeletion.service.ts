@@ -39,6 +39,8 @@ import { tenantConnections } from '../../../core/db/tenantConnections.js';
 import * as AuditService from '../audit/audit.service.js';
 import { Membership } from '../memberships/membership.model.js';
 import { Invitation } from '../invitations/invitation.model.js';
+import { ExtractionJob } from '../extractions/extractionJob.model.js';
+import { getDocumentStore } from '../../tenant/policies/policyDocuments.js';
 import { User } from '../users/user.model.js';
 import { PasswordReset } from '../users/passwordReset.model.js';
 import * as CustomerLinkService from '../customerAccounts/customerLink.service.js';
@@ -182,7 +184,7 @@ export const runDeletion = async (tenantId: Types.ObjectId, stillOwner: () => Pr
         // The tenant scope limits every delete to this client's rows.
         await runWithContext({ tenantId }, async () => {
           const models = legacyModels();
-          const scoped = [models.Claim, models.Policy, models.Customer, models.StaffProfile] as unknown as { deleteMany(filter: object): Promise<unknown> }[];
+          const scoped = [models.ExtractionDraft, models.CommissionAllocation, models.CommissionPayment, models.Commission, models.Claim, models.Policy, models.Customer, models.StaffProfile] as unknown as { deleteMany(filter: object): Promise<unknown> }[];
           for (const model of scoped) await model.deleteMany({});
         });
       }
@@ -201,6 +203,10 @@ export const runDeletion = async (tenantId: Types.ObjectId, stillOwner: () => Pr
       // 2. Remove this client's memberships and invitations (only this client's).
       await Membership.deleteMany({ tenantId });
       await Invitation.deleteMany({ tenantId });
+      // Policy readings: their stored PDFs, then the jobs (temporary files are swept once no job needs them).
+      const readings = await ExtractionJob.find({ tenantId, 'storage.reviewDocumentId': { $ne: null } }).select('storage.reviewDocumentId').lean();
+      for (const r of readings) await getDocumentStore().remove(tenantId.toString(), r.storage.reviewDocumentId!).catch(() => undefined);
+      await ExtractionJob.deleteMany({ tenantId });
       // Insuraa Customer app: this agency's customer links and pending invitations stop working.
       // Customer accounts stay (the person may be a customer of other agencies).
       await CustomerLinkService.revokeAllForTenant(tenantId, 'TENANT_DELETED');

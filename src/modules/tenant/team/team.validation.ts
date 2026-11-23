@@ -1,27 +1,31 @@
 /**
- * Zod schemas for team management: inviting a member (email + role only; never a password),
- * changing a role (owner cannot be assigned) and setting permission overrides.
+ * Zod schemas for team management: inviting a member (email, role and, for Staff, what they may
+ * do; never a password), changing a role (Admin, Staff or Agent) and setting permissions, either
+ * as the full selected list (`permissions`) or as grants and denials on top of the role.
  */
 import { z } from 'zod';
-import { TENANT_ROLES } from '../../platform/memberships/roles.js';
+import { ASSIGNABLE_ROLES } from '../../platform/memberships/roles.js';
 import { PERMISSIONS } from '../../platform/memberships/permissions.js';
 
-const assignableRoles = TENANT_ROLES.filter((r) => r !== 'owner') as ['admin', 'manager', 'staff', 'agent', 'viewer'];
+const permissionList = z.array(z.enum(PERMISSIONS)).max(PERMISSIONS.length);
 
 export const inviteMemberSchema = z
   .object({
-    email: z.string().email(),
-    role: z.enum(assignableRoles),
+    email: z.string().trim().toLowerCase().email('Enter a valid email address').max(120),
+    role: z.enum(ASSIGNABLE_ROLES),
+    permissions: permissionList.optional(),
   })
-  .strict();
+  .strict()
+  .refine((v) => !v.permissions || v.role === 'staff', { message: 'Permissions can be chosen for Staff only', path: ['permissions'] });
 
 export const changeRoleSchema = z.object({
-  role: z.enum(assignableRoles),
+  role: z.enum(ASSIGNABLE_ROLES),
 });
 
 export const updatePermissionsSchema = z.object({
-  grants: z.array(z.enum(PERMISSIONS)).max(PERMISSIONS.length).default([]),
-  denials: z.array(z.enum(PERMISSIONS)).max(PERMISSIONS.length).default([]),
+  permissions: permissionList.optional(),
+  grants: permissionList.default([]),
+  denials: permissionList.default([]),
 });
 
 export type InviteMemberInput = z.infer<typeof inviteMemberSchema>;

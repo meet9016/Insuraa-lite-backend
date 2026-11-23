@@ -9,6 +9,7 @@
  */
 import { z } from 'zod';
 import { objectId } from '../../../core/validation/common.js';
+import { notFutureDate } from '../../../core/validation/fields.js';
 import { CUSTOMER_PAYMENT_MODES, GENDERS, PLAN_TYPES, POLICY_STATUSES, POLICY_TYPES, PREMIUM_FREQUENCIES } from './policy.model.js';
 
 const paise = z.number().int().min(0).max(1e13);
@@ -59,7 +60,7 @@ const formFields = {
           .object({
             name: z.string().trim().min(1, 'Enter the name').max(120),
             gender: optional(z.enum(GENDERS)),
-            dateOfBirth: optional(date),
+            dateOfBirth: optional(notFutureDate),
             age: optional(z.number().int().min(0).max(120)),
             relationship: optional(z.string().trim().max(60)),
           })
@@ -68,7 +69,7 @@ const formFields = {
       .max(20)
   ),
   addons: optional(z.array(z.object({ name: z.string().trim().min(1).max(120), premiumPaise: optional(paise) }).strict()).max(30)),
-  nominee: optional(z.object({ name: optional(z.string().trim().max(120)), relationship: optional(z.string().trim().max(60)), dateOfBirth: optional(date) }).strict()),
+  nominee: optional(z.object({ name: optional(z.string().trim().max(120)), relationship: optional(z.string().trim().max(60)), dateOfBirth: optional(notFutureDate) }).strict()),
   intermediary: optional(z.object({ name: optional(z.string().trim().max(120)), code: optional(z.string().trim().max(60)), phone: optional(z.string().trim().max(30)) }).strict()),
   tpaName: optional(z.string().trim().max(120)),
   imdName: optional(z.string().trim().max(120)),
@@ -160,7 +161,7 @@ export const listPoliciesQuerySchema = z.object({
   ...filterFields,
 });
 
-export const exportPoliciesQuerySchema = z.object(filterFields);
+export const exportPoliciesQuerySchema = z.object({ sortBy: z.enum(POLICY_SORT_FIELDS).optional(), sortDir: z.enum(['asc', 'desc']).default('asc'), ...filterFields });
 
 /** Assign (agentId) or remove (null) the policy's agent. */
 export const assignAgentSchema = z.object({ agentId: objectId.nullable() }).strict();

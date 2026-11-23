@@ -6,10 +6,10 @@ import { Request, Response } from 'express';
 import { Types } from 'mongoose';
 import { ApiResponse } from '../../../core/http/apiResponse.js';
 import { validatedQuery } from '../../../core/http/validatedRequest.js';
-import { sendCsv } from '../../../core/http/csv.js';
+import { indiaDay, sendCsv } from '../../../core/http/csv.js';
 import * as FamilyGroupService from './familyGroup.service.js';
 import * as FamilyMatch from './familyMatch.service.js';
-import { ListFamilyGroupsQuery } from './familyGroup.validation.js';
+import { ExportFamilyGroupsQuery, ListFamilyGroupsQuery } from './familyGroup.validation.js';
 
 const actor = (req: Request) => new Types.ObjectId(req.auth!.sub);
 const id = (req: Request) => String(req.params.id);
@@ -49,9 +49,9 @@ export const removePolicy = async (req: Request, res: Response): Promise<void> =
 export const summary = async (_req: Request, res: Response): Promise<void> => {
   ApiResponse.success(res, 'Family group figures', await FamilyGroupService.summary());
 };
-export const exportCsv = async (_req: Request, res: Response): Promise<void> => {
-  const { rows, truncated } = await FamilyGroupService.exportRows();
-  sendCsv(res, `family-groups-${new Date().toISOString().slice(0, 10)}.csv`, rows, truncated);
+export const exportCsv = async (req: Request, res: Response): Promise<void> => {
+  const { rows, truncated } = await FamilyGroupService.exportRows(validatedQuery<ExportFamilyGroupsQuery>(req));
+  sendCsv(res, `family-groups-${indiaDay(new Date())}.csv`, rows, truncated);
 };
 export const setPrimaryMember = async (req: Request, res: Response): Promise<void> => {
   ApiResponse.success(res, 'Primary member set', await FamilyGroupService.setPrimaryMember(id(req), req.body.memberId, actor(req)));

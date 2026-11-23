@@ -6,18 +6,17 @@
  * Next step (not built): POST /checkout creates a Razorpay order, and a /webhooks/razorpay
  * route calls BillingService.activatePlan after verifying the signature.
  */
-import { RequestHandler, Router } from 'express';
-import { ApiError } from '../../../core/http/apiError.js';
+import { Router } from 'express';
 import { asyncHandler } from '../../../core/http/asyncHandler.js';
 import { requirePermission } from '../../../core/middlewares/tenantContext.middleware.js';
 import * as TenantBillingController from './billing.controller.js';
 
 const router = Router();
 
-// Agents sell for the company but are not part of running it: no plan or billing details.
-const notForAgents: RequestHandler = (req, _res, next) => (req.membership?.role === 'agent' ? next(ApiError.forbidden('Billing is not available to agents.', 'ROLE_REQUIRED')) : next());
+// billing.read: Admins, and Staff given it. Agents can never hold it (AGENT_GRANTABLE).
+const canRead = requirePermission('billing.read');
 
-router.get('/', notForAgents, asyncHandler(TenantBillingController.overview));
-router.get('/history', requirePermission('billing.read'), asyncHandler(TenantBillingController.history));
+router.get('/', canRead, asyncHandler(TenantBillingController.overview));
+router.get('/history', canRead, asyncHandler(TenantBillingController.history));
 
 export const tenantBillingRoutes = router;

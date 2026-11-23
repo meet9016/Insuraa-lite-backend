@@ -8,7 +8,7 @@ import { ApiResponse } from '../../../core/http/apiResponse.js';
 import { validatedQuery } from '../../../core/http/validatedRequest.js';
 import * as PolicyService from './policy.service.js';
 import { ListPoliciesQuery, PolicyFilters } from './policy.validation.js';
-import { sendCsv } from '../../../core/http/csv.js';
+import { indiaDay, sendCsv } from '../../../core/http/csv.js';
 
 const actor = (req: Request) => new Types.ObjectId(req.auth!.sub);
 
@@ -34,7 +34,7 @@ export const list = async (req: Request, res: Response): Promise<void> => {
 
 export const exportCsv = async (req: Request, res: Response): Promise<void> => {
   const { rows, truncated } = await PolicyService.exportRows(validatedQuery<PolicyFilters>(req));
-  sendCsv(res, `policies-${new Date().toISOString().slice(0, 10)}.csv`, rows, truncated);
+  sendCsv(res, `policies-${indiaDay(new Date())}.csv`, rows, truncated);
 };
 
 export const assignAgent = async (req: Request, res: Response): Promise<void> => {

@@ -19,22 +19,6 @@ const members = async (userId?: string) => {
   return Membership.find(filter).populate<{ userId: IUser }>('userId', 'name email').sort({ createdAt: 1 }).lean();
 };
 
-export const list = async () => {
-  const rows = await members();
-  const profiles = await tenantModels()
-    .StaffProfile.find({ userId: { $in: rows.map((m) => m.userId._id) } })
-    .lean();
-  const byUser = new Map(profiles.map((p) => [p.userId.toString(), p]));
-  return rows.map((m) => ({
-    userId: m.userId._id.toString(),
-    name: m.userId.name,
-    email: m.userId.email,
-    role: m.role,
-    joinedAt: m.joinedAt ?? null,
-    profile: byUser.get(m.userId._id.toString()) ?? null,
-  }));
-};
-
 export const get = async (userId: string) => {
   if (!Types.ObjectId.isValid(userId)) throw ApiError.badRequest('Invalid user id.');
   const [member] = await members(userId);

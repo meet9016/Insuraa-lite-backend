@@ -15,13 +15,16 @@
  *   READING_TEXT    text of each page of the limited copy (worker thread)
  *   AI_READING      the text, or for scanned/image pages ONLY the verified limited copy, to the AI
  *   VALIDATING      the reply checked against the schema (missing -> null, never guessed)
+ *   SAVING_DRAFT    the result (agency database) and the PDF (agency document store) are stored;
+ *                   only then is the job COMPLETED and its credit settled
  *
  * Recovery after a restart: a job whose lease expired is claimed again (at most maxAttempts = 2 in
  * all) and continues ONLY from a file that still exists with the right SHA-256: the original
  * (state ORIGINAL) or the 12-page copy (state LIMITED). Otherwise it fails with FILE_UNAVAILABLE /
  * FILE_INTEGRITY_FAILED and is refunded. A job is never restarted from a deleted file.
- * Sweeps: jobs past their deadline (any instance) fail with JOB_TIMEOUT and are refunded; expired
- * results are blanked; this instance's files that belong to no active job are deleted.
+ * Sweeps: jobs past their deadline (any instance) fail with JOB_TIMEOUT and are refunded; refunds
+ * interrupted by a crash are finished; this instance's files no job needs are deleted. The file of a
+ * failed reading that can be retried is kept while the failure is listed.
  * Logs: job ids and codes only, never file names, text or extracted values.
  */
 import crypto from 'node:crypto';
@@ -31,6 +34,7 @@ import { describeError } from '../config/redact.js';
 import { ExtractionJob, IExtractionJob, ACTIVE_EXTRACTION_STATUSES, ExtractionStage } from '../modules/platform/extractions/extractionJob.model.js';
 import * as ExtractionService from '../modules/platform/extractions/extraction.service.js';
 import { setExtractionNudge } from '../modules/platform/extractions/extraction.service.js';
+import { refundJob } from '../modules/platform/extractions/credits.js';
 import { failureFor } from '../modules/platform/extractions/errors.js';
 import { getTempFileStore } from '../modules/platform/extractions/storage/localDiskStore.js';
 import { TempFileStore } from '../modules/platform/extractions/storage/tempFileStore.js';
@@ -154,9 +158,12 @@ export class ExtractionWorker {
       if (await ExtractionService.finish(job._id, 'FAILED', { code: 'JOB_TIMEOUT', message: f.message }, { refund: true })) {
         failed++;
         console.warn(`⚠️ Extraction job ${job._id.toString()} timed out`);
-        if (this.store.canAccess(job.storage.nodeId)) await this.removeFiles(job as IExtractionJob);
+        await this.settleFiles(job._id);
       }
     }
+    // A refund the server could not finish (it stopped right after the job ended).
+    const owed = await ExtractionJob.find({ environment: env.APP_ENV, status: { $in: ['FAILED', 'CANCELLED'] }, 'credit.refundDue': true, 'credit.refundedAt': null }).select('_id error').limit(50).lean();
+    for (const job of owed) await refundJob(job._id, job.error?.code ?? 'REFUND').catch(() => undefined);
     // Expired results: blanked; their kept document is deleted by the owning instance's sweepLocal().
     await ExtractionJob.updateMany({ environment: env.APP_ENV, status: 'COMPLETED', resultExpiresAt: { $lte: now }, result: { $ne: null } }, { $set: { result: null } });
     return failed;
@@ -168,7 +175,13 @@ export class ExtractionWorker {
    */
   async sweepLocal(): Promise<number> {
     const active = await ExtractionJob.find({ 'storage.nodeId': this.store.nodeId, status: { $in: ACTIVE_EXTRACTION_STATUSES } }).select('storage').lean();
-    const pending = await ExtractionJob.find({ 'storage.nodeId': this.store.nodeId, status: 'COMPLETED', savedPolicyId: null, resultExpiresAt: { $gt: new Date() }, 'storage.documentKey': { $ne: null } }).select('storage').lean();
+    const pending = await ExtractionJob.find({
+      'storage.nodeId': this.store.nodeId,
+      'storage.documentKey': { $ne: null },
+      $or: [{ status: 'FAILED' }, { status: 'COMPLETED', savedPolicyId: null, $or: [{ resultExpiresAt: null }, { resultExpiresAt: { $gt: new Date() } }] }],
+    })
+      .select('storage')
+      .lean();
     const keep = new Set<string>();
     for (const j of active) {
       if (j.storage.originalKey) keep.add(j.storage.originalKey);
@@ -179,21 +192,31 @@ export class ExtractionWorker {
     return this.store.sweep(keep, INCOMING_MAX_AGE_MS);
   }
 
-  /** Deletes the job's working files; the kept document too unless `keepDocument`. */
-  private async removeFiles(job: Pick<IExtractionJob, 'storage'>, keepDocument = false) {
-    if (job.storage.originalKey) await this.store.remove(job.storage.originalKey);
-    if (job.storage.limitedKey) await this.store.remove(job.storage.limitedKey);
-    if (job.storage.documentKey && !keepDocument) await this.store.remove(job.storage.documentKey);
+  /**
+   * A job has ended: its temporary files go, except the uploaded PDF of a failure that can be
+   * retried. (A successful result's PDF is already in the agency's document store.)
+   */
+  private async settleFiles(jobId: Types.ObjectId) {
+    const done = await ExtractionJob.findById(jobId).select('storage status error').lean();
+    if (!done) return;
+    const uploaded = done.storage.documentKey ?? done.storage.originalKey ?? null;
+    const keep = done.status === 'FAILED' && done.error && failureFor(done.error.code).retryable ? uploaded : null;
+    if (this.store.canAccess(done.storage.nodeId)) {
+      for (const key of [done.storage.originalKey, done.storage.limitedKey, done.storage.documentKey]) {
+        if (key && key !== keep) await this.store.remove(key).catch(() => undefined);
+      }
+    }
+    await ExtractionJob.updateOne({ _id: jobId }, { $set: { 'storage.state': 'DELETED', 'storage.originalKey': null, 'storage.limitedKey': null, 'storage.documentKey': keep } });
   }
 
   async process(claimed: IExtractionJob): Promise<void> {
     const jobId = claimed._id as Types.ObjectId;
     if (claimed.attempts > claimed.maxAttempts) {
-      await this.fail(jobId, 'JOB_RECOVERY_LIMIT');
-      await this.removeFiles(claimed);
+      if (await this.fail(jobId, 'JOB_RECOVERY_LIMIT')) await this.settleFiles(jobId);
       return;
     }
     const abort = new AbortController();
+    const unwatch = ExtractionService.watchStop(jobId, () => abort.abort());
     let lost = false;
     const renew = setInterval(() => {
       // Renews the lease, and stops a running AI call at once when the user cancels.
@@ -299,11 +322,32 @@ export class ExtractionWorker {
         }
       }
       const result = { ...validated.result, warnings: [...warnings, ...validated.result.warnings] };
-      terminal = await ExtractionService.finish(jobId, 'COMPLETED', null, { set: { result, insuranceType: validated.insuranceType }, leaseOwner: this.id, refund: false });
+      // The result is stored for the agency BEFORE the job is reported ready and its credit settled.
+      await stage('SAVING_DRAFT');
+      const fresh = (await ExtractionJob.findById(jobId).select('storage').lean())!;
+      const documentKey = fresh.storage.documentKey;
+      let stored: boolean;
+      try {
+        stored = await ExtractionService.persistDraft(jobId, this.id, { result, insuranceType: validated.insuranceType }, documentKey && (await this.store.exists(documentKey)) ? this.store.pathOf(documentKey) : null);
+      } catch (error) {
+        console.error(`Extraction job ${jobId.toString()}: draft not stored: ${describeError(error).slice(0, 200)}`);
+        throw new Failure('DRAFT_SAVE_FAILED');
+      }
+      if (!stored) throw new LeaseLost();
+      terminal = await ExtractionService.finish(jobId, 'COMPLETED', null, { set: { insuranceType: validated.insuranceType }, leaseOwner: this.id });
+      if (!terminal) await ExtractionService.discardUnusedDraft(jobId);
     } catch (error) {
-      if (error instanceof LeaseLost) return; // another run owns the job now; leave its files alone
+      if (error instanceof LeaseLost) {
+        // Cancelled while running: this run cleans up. Otherwise another run owns the job and its files.
+        const now = await ExtractionJob.findById(jobId).select('status').lean();
+        if (now?.status === 'CANCELLED') {
+          await this.settleFiles(jobId).catch(() => undefined);
+          await ExtractionService.discardUnusedDraft(jobId).catch(() => undefined);
+        }
+        return;
+      }
       if (error instanceof Cancelled) {
-        terminal = await ExtractionService.finish(jobId, 'CANCELLED', { code: 'CANCELLED', message: 'Cancelled while processing. The AI credit is not refunded once processing has started.' }, { leaseOwner: this.id, refund: false });
+        terminal = await ExtractionService.finish(jobId, 'CANCELLED', { code: 'CANCELLED', message: 'Cancelled. Your credit was refunded.' }, { leaseOwner: this.id, refund: true, refundReason: 'CANCELLED_DURING_PROCESSING' });
       } else {
         const code = error instanceof Failure || error instanceof PdfError || error instanceof AiError ? error.code : 'INTERNAL_ERROR';
         if (code === 'INTERNAL_ERROR') console.error(`Extraction job ${jobId.toString()} failed unexpectedly: ${describeError(error).slice(0, 200)}`);
@@ -311,12 +355,11 @@ export class ExtractionWorker {
         terminal = await this.fail(jobId, code);
       }
     } finally {
+      unwatch();
       clearInterval(renew);
       if (terminal) {
-        const done = await ExtractionJob.findById(jobId).select('storage status').lean();
-        const keepDocument = done?.status === 'COMPLETED';
-        await this.removeFiles(done ?? job, keepDocument).catch(() => undefined);
-        await ExtractionJob.updateOne({ _id: jobId }, { $set: { 'storage.state': 'DELETED', 'storage.originalKey': null, 'storage.limitedKey': null, ...(keepDocument ? {} : { 'storage.documentKey': null }) } });
+        await this.settleFiles(jobId).catch(() => undefined);
+        await ExtractionService.discardUnusedDraft(jobId).catch(() => undefined);
       }
     }
   }
