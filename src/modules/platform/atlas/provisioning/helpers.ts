@@ -85,11 +85,22 @@ export const setTenantInfraStatus = async (tenantId: Types.ObjectId, status: 'PE
   await Tenant.updateOne({ _id: tenantId, 'infra.status': { $nin: ['LEGACY_SHARED', 'READY'] } }, { $set: { 'infra.status': status } });
 };
 
-/** Emails every active Super Admin (capacity problems, failed jobs). */
-export const notifySuperAdmins = async (template: 'provisioning_failed' | 'capacity_waiting', data: Record<string, string>, jobId: string) => {
+/**
+ * Emails every active Super Admin (capacity problems, failed jobs). `eventKey` makes each
+ * occurrence one email per admin: a capacity wait is reported once per job, a failure once per
+ * failed attempt, however often the job loop runs.
+ */
+export const notifySuperAdmins = async (template: 'provisioning_failed' | 'capacity_waiting', data: Record<string, string>, jobId: string, eventKey: string, tenantId?: Types.ObjectId) => {
   const admins = await User.find({ isSuperAdmin: true, status: 'active' }).select('email').lean();
   for (const { email } of admins) {
-    await EmailService.send({ template, to: email, data: { ...data, link: `${env.SUPERADMIN_CLIENT_URL.replace(/\/+$/, '')}/provisioning` }, related: { type: 'ProvisioningJob', id: jobId } });
+    await EmailService.send({
+      template,
+      to: email,
+      data: { ...data, link: `${env.SUPERADMIN_CLIENT_URL.replace(/\/+$/, '')}/provisioning` },
+      related: { type: 'ProvisioningJob', id: jobId },
+      tenantId: tenantId ?? null,
+      dedupeKey: `${template}:${jobId}:${eventKey}:${email}`,
+    });
   }
 };
 

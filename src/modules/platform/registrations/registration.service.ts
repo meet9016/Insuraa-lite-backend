@@ -42,6 +42,7 @@ import { Tenant, ITenant } from '../tenants/tenant.model.js';
 import { initialState, uniqueSlug } from '../tenants/tenant.service.js';
 import * as AuditService from '../audit/audit.service.js';
 import * as EmailService from '../email/email.service.js';
+import { emailDate } from '../email/email.config.js';
 import * as SmsService from '../integrations/sms.service.js';
 import * as GstService from '../integrations/gst.service.js';
 import * as PincodeService from '../integrations/pincode.service.js';
@@ -76,8 +77,7 @@ const companyWith = (field: 'contact.phone' | 'contact.gstNumber', value: string
 
 /** Email and SMS must both be deliverable, otherwise nobody can finish verifying. */
 const assertAvailable = () => {
-  const emailOk = env.EMAIL_TRANSPORT !== 'disabled' && !(env.APP_ENV === 'production' && env.EMAIL_TRANSPORT === 'outbox');
-  if (!emailOk || !SmsService.isAvailable()) {
+  if (!EmailService.isAvailable() || !SmsService.isAvailable()) {
     throw ApiError.serviceUnavailable('Online registration is not available right now. Please contact Insuraa to open an account.', 'REGISTRATION_UNAVAILABLE');
   }
 };
@@ -170,24 +170,24 @@ export const start = async (input: RegistrationStartInput, meta: { ip?: string }
 
 const sendEmailLink = async (registration: IRegistration, emailToken: string): Promise<boolean> => {
   const link = `${env.CLIENT_URL.replace(/\/+$/, '')}/register/verify-email?token=${encodeURIComponent(emailToken)}`;
-  const { delivered } = await EmailService.send({
+  const { accepted } = await EmailService.send({
     template: 'email_verification',
     to: registration.email,
     data: { organizationName: registration.companyName, link },
     related: { type: 'Registration', id: registration._id.toString() },
   });
-  return delivered;
+  return accepted;
 };
 
 /** Tells the email address why it can't start a trial (instead of a confirmation link). */
 const sendNotice = async (registration: IRegistration, reason: NonNullable<IRegistration['blockedReason']>): Promise<boolean> => {
-  const { delivered } = await EmailService.send({
+  const { accepted } = await EmailService.send({
     template: 'registration_notice',
     to: registration.email,
     data: { organizationName: registration.companyName, reason: NOTICE_REASONS[reason], link: `${env.CLIENT_URL.replace(/\/+$/, '')}/login` },
     related: { type: 'Registration', id: registration._id.toString() },
   });
-  return delivered;
+  return accepted;
 };
 
 const sendOtp = async (registration: IRegistration): Promise<boolean> => {
@@ -329,6 +329,16 @@ export const complete = async (registrationToken: string): Promise<{ user: IUser
     // Unique indexes close the race between two registrations for the same email/phone/GST.
     if ((error as { code?: number }).code === 11000) throw duplicate('This email, mobile number or GST number is already registered with Insuraa.', 'ALREADY_REGISTERED');
     throw error;
+  });
+  // Welcome email (one per registration). Without provisioning the trial is already running.
+  const trialEndsAt = result.tenant.lifecycle?.trialEndsAt ?? null;
+  await EmailService.send({
+    template: 'registration_completed',
+    to: result.user.email,
+    data: { name: result.user.name, organizationName: result.tenant.name, provisioned: provisioned ? 'yes' : 'no', trialEndsOn: !provisioned && trialEndsAt ? emailDate(new Date(trialEndsAt)) : '', link: `${env.CLIENT_URL.replace(/\/+$/, '')}/login` },
+    related: { type: 'Registration', id: r._id.toString() },
+    tenantId: result.tenant._id,
+    dedupeKey: `registration_completed:${r._id.toString()}`,
   });
   return { ...result, registrationId: r._id, provisioned };
 };

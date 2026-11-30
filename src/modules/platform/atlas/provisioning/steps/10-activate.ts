@@ -10,6 +10,7 @@
 import { env } from '../../../../../config/env.js';
 import { tenantConnections } from '../../../../../core/db/tenantConnections.js';
 import * as EmailService from '../../../email/email.service.js';
+import { emailDate } from '../../../email/email.config.js';
 import { User } from '../../../users/user.model.js';
 import { Tenant } from '../../../tenants/tenant.model.js';
 import * as TenantLifecycleService from '../../../tenants/tenantLifecycle.service.js';
@@ -49,7 +50,19 @@ export async function activate(job: JobDoc): Promise<StepResult> {
 
   if (tenant.ownerUserId && tenant.infra.status === 'READY') {
     const owner = await User.findById(tenant.ownerUserId).select('email').lean();
-    if (owner) await EmailService.send({ template: 'workspace_ready', to: owner.email, data: { organizationName: tenant.name, link: env.CLIENT_URL }, related: { type: 'Tenant', id: tenant._id.toString() } });
+    const fresh = await Tenant.findById(tenant._id).select('lifecycle.trialEndsAt').lean();
+    const trialEndsAt = fresh?.lifecycle?.trialEndsAt;
+    if (owner) {
+      // One email per workspace, even when this step is retried.
+      await EmailService.send({
+        template: 'workspace_ready',
+        to: owner.email,
+        data: { organizationName: tenant.name, trialEndsOn: trialEndsAt ? emailDate(new Date(trialEndsAt)) : '', link: `${env.CLIENT_URL.replace(/\/+$/, '')}/login` },
+        related: { type: 'Tenant', id: tenant._id.toString() },
+        tenantId: tenant._id,
+        dedupeKey: `workspace_ready:${tenant._id.toString()}`,
+      });
+    }
   }
   return DONE;
 }

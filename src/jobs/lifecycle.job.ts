@@ -10,8 +10,11 @@
  *                                           (TRIAL_RETENTION_DAYS); company admins + Super Admins emailed
  *  3. retention over   -> CLEANUP_ELIGIBLE  Super Admins emailed. NOTHING IS DELETED here or anywhere
  *                                           else without a Super Admin's typed confirmation.
- *  4. paid plans: period over -> subscription past_due (still usable, 7-day grace);
- *     grace over -> subscription expired and the client SUSPENDED (SUBSCRIPTION_EXPIRED).
+ *  4. paid plans: period over -> subscription past_due (still usable, 7-day grace; company admins
+ *     emailed); grace over -> subscription expired and the client SUSPENDED (SUBSCRIPTION_EXPIRED;
+ *     company admins emailed).
+ * Every email carries a dedupe key built from the event (tenant + date), so even a repeated run
+ * can never email the same event twice.
  *  0. (first) a completed registration whose provisioning request failed (company PROVISIONING with
  *     no job for over a minute): the same provisioning is requested again (idempotent: one job per
  *     company). The company stays blocked ("being prepared") until provisioning finishes.
@@ -26,7 +29,8 @@ import { Subscription } from '../modules/platform/billing/subscription.model.js'
 import { Membership } from '../modules/platform/memberships/membership.model.js';
 import { User } from '../modules/platform/users/user.model.js';
 import * as EmailService from '../modules/platform/email/email.service.js';
-import { EmailTemplate } from '../modules/platform/email/email.templates.js';
+import { EmailTemplate } from '../modules/platform/email/email.registry.js';
+import { emailDate } from '../modules/platform/email/email.config.js';
 import { LifecycleState } from '../modules/platform/tenants/tenantLifecycle.js';
 import * as TenantLifecycleService from '../modules/platform/tenants/tenantLifecycle.service.js';
 import { retentionEnd } from '../modules/platform/tenants/tenantLifecycle.service.js';
@@ -49,7 +53,7 @@ export interface LifecycleJobResult {
 }
 
 const contact = () => env.SUPPORT_CONTACT ?? 'Insuraa support';
-const dateText = (d: Date) => d.toISOString().slice(0, 10);
+const dateText = (d: Date) => emailDate(d);
 
 /** Emails of the company's owner and admins (active memberships, active users). */
 const companyAdminEmails = async (tenantId: Types.ObjectId): Promise<string[]> => {
@@ -59,8 +63,11 @@ const companyAdminEmails = async (tenantId: Types.ObjectId): Promise<string[]> =
 };
 const superAdminEmails = async (): Promise<string[]> => (await User.find({ isSuperAdmin: true, status: 'active' }).select('email').lean()).map((u) => u.email);
 
-const sendAll = async (to: string[], template: EmailTemplate, data: Record<string, string | number>, tenantId: Types.ObjectId) => {
-  for (const address of to) await EmailService.send({ template, to: address, data, related: { type: 'Tenant', id: tenantId.toString() } });
+/** `event` identifies the occurrence (e.g. the trial end date): one email per event and address. */
+const sendAll = async (to: string[], template: EmailTemplate, data: Record<string, string | number>, tenantId: Types.ObjectId, event: string) => {
+  for (const address of to) {
+    await EmailService.send({ template, to: address, data, related: { type: 'Tenant', id: tenantId.toString() }, tenantId, dedupeKey: `${template}:${tenantId.toString()}:${event}:${address}` });
+  }
 };
 
 /** Moves one client; a concurrent change (e.g. a Super Admin extended the trial) is not an error. */
@@ -79,6 +86,7 @@ export const runLifecycleJob = async (now = new Date()): Promise<LifecycleJobRes
     const result: LifecycleJobResult = { provisioningRequested: 0, expiring: 0, expired: 0, cleanupEligible: 0, suspendedForNonPayment: 0, withoutLifecycle: 0 };
     const superAdmins = await superAdminEmails();
     const adminLink = `${env.SUPERADMIN_CLIENT_URL.replace(/\/+$/, '')}/tenants`;
+    const appLink = `${env.CLIENT_URL.replace(/\/+$/, '')}/login`;
 
     // 0. Registrations whose provisioning request failed right after completing.
     if (env.PROVISIONING_MODE !== 'off') {
@@ -108,7 +116,7 @@ export const runLifecycleJob = async (now = new Date()): Promise<LifecycleJobRes
       if (!(await move(t._id, 'TRIAL_EXPIRING', ['ACTIVE_TRIAL'], 'Trial ends soon', { 'lifecycle.expiringNoticeAt': now }))) continue;
       result.expiring++;
       const daysLeft = Math.max(0, Math.ceil((t.lifecycle.trialEndsAt!.getTime() - now.getTime()) / DAY_MS));
-      await sendAll(await companyAdminEmails(t._id), 'trial_reminder', { organizationName: t.name, daysLeft, contact: contact(), link: env.CLIENT_URL }, t._id);
+      await sendAll(await companyAdminEmails(t._id), 'trial_reminder', { organizationName: t.name, daysLeft, trialEndsOn: dateText(t.lifecycle.trialEndsAt!), contact: contact(), link: appLink }, t._id, String(t.lifecycle.trialEndsAt!.getTime()));
     }
 
     // 2. Trial over: block the whole company, keep its data, start the retention clock.
@@ -121,23 +129,32 @@ export const runLifecycleJob = async (now = new Date()): Promise<LifecycleJobRes
       if (!(await move(t._id, 'TRIAL_EXPIRED', ['ACTIVE_TRIAL', 'TRIAL_EXPIRING'], 'Trial ended', { 'lifecycle.retentionEndsAt': retentionEndsAt }))) continue;
       result.expired++;
       await TenantLifecycleService.revokeSessionsOfBlockedCompany(t._id, 'TENANT_TRIAL_EXPIRED');
-      const data = { organizationName: t.name, retentionEndsOn: dateText(retentionEndsAt), contact: contact(), link: adminLink };
-      await sendAll(await companyAdminEmails(t._id), 'trial_expired', data, t._id);
-      await sendAll(superAdmins, 'trial_expired_admin', data, t._id);
+      const event = String(t.lifecycle.trialEndsAt!.getTime());
+      await sendAll(await companyAdminEmails(t._id), 'trial_expired', { organizationName: t.name, retentionEndsOn: dateText(retentionEndsAt), contact: contact() }, t._id, event);
+      await sendAll(superAdmins, 'trial_expired_admin', { organizationName: t.name, retentionEndsOn: dateText(retentionEndsAt), link: adminLink }, t._id, event);
     }
 
     // 3. Retention over: eligible for cleanup (a Super Admin decides; nothing is deleted here).
-    const retained = await Tenant.find({ 'lifecycle.state': 'TRIAL_EXPIRED', 'lifecycle.retentionEndsAt': { $lte: now } }).select('name').limit(BATCH).lean();
+    const retained = await Tenant.find({ 'lifecycle.state': 'TRIAL_EXPIRED', 'lifecycle.retentionEndsAt': { $lte: now } }).select('name lifecycle.retentionEndsAt').limit(BATCH).lean();
     for (const t of retained) {
       if (!(await move(t._id, 'CLEANUP_ELIGIBLE', ['TRIAL_EXPIRED'], 'Retention period over'))) continue;
       result.cleanupEligible++;
-      await sendAll(superAdmins, 'cleanup_eligible', { organizationName: t.name, link: adminLink }, t._id);
+      await sendAll(superAdmins, 'cleanup_eligible', { organizationName: t.name, link: adminLink }, t._id, String(t.lifecycle.retentionEndsAt?.getTime() ?? 0));
     }
 
     // 4. Paid plans.
-    await Subscription.updateMany({ status: 'active', currentPeriodEnd: { $lt: now } }, { $set: { status: 'past_due' } });
+    // Period over: past_due (conditional per subscription, so only one run emails it).
+    const lapsed = await Subscription.find({ status: 'active', currentPeriodEnd: { $lt: now } }).select('_id tenantId currentPeriodEnd').limit(BATCH).lean();
+    for (const sub of lapsed) {
+      const changed = await Subscription.updateOne({ _id: sub._id, status: 'active' }, { $set: { status: 'past_due' } });
+      if (changed.modifiedCount !== 1) continue;
+      const t = await Tenant.findById(sub.tenantId).select('name').lean();
+      if (!t) continue;
+      const graceEndsAt = new Date(sub.currentPeriodEnd.getTime() + GRACE_DAYS * DAY_MS);
+      await sendAll(await companyAdminEmails(sub.tenantId), 'subscription_past_due', { organizationName: t.name, periodEndedOn: dateText(sub.currentPeriodEnd), graceEndsOn: dateText(graceEndsAt), contact: contact(), link: appLink }, sub.tenantId, `${sub._id.toString()}:${sub.currentPeriodEnd.getTime()}`);
+    }
     const graceCutoff = new Date(now.getTime() - GRACE_DAYS * DAY_MS);
-    const overdue = await Subscription.find({ status: 'past_due', currentPeriodEnd: { $lt: graceCutoff } }).select('_id tenantId').limit(BATCH).lean();
+    const overdue = await Subscription.find({ status: 'past_due', currentPeriodEnd: { $lt: graceCutoff } }).select('_id tenantId currentPeriodEnd').limit(BATCH).lean();
     for (const sub of overdue) {
       await Subscription.updateOne({ _id: sub._id, status: 'past_due' }, { $set: { status: 'expired' } });
       const moved = await move(sub.tenantId, 'SUSPENDED', ['ACTIVE_PAID'], 'Paid plan expired', {
@@ -147,6 +164,8 @@ export const runLifecycleJob = async (now = new Date()): Promise<LifecycleJobRes
       if (moved) {
         result.suspendedForNonPayment++;
         await TenantLifecycleService.revokeSessionsOfBlockedCompany(sub.tenantId, 'TENANT_SUBSCRIPTION_EXPIRED');
+        const t = await Tenant.findById(sub.tenantId).select('name').lean();
+        if (t) await sendAll(await companyAdminEmails(sub.tenantId), 'subscription_suspended', { organizationName: t.name, contact: contact() }, sub.tenantId, `${sub._id.toString()}:${sub.currentPeriodEnd.getTime()}`);
       }
     }
 

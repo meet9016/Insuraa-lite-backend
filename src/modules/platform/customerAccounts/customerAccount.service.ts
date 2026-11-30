@@ -17,6 +17,7 @@ import { ApiError } from '../../../core/http/apiError.js';
 import * as SessionService from '../sessions/session.service.js';
 import { SessionMeta } from '../sessions/session.service.js';
 import * as EmailService from '../email/email.service.js';
+import { emailDateTime } from '../email/email.config.js';
 import * as AuditService from '../audit/audit.service.js';
 import { forgetSessions } from './customerPush.js';
 import { normalizePhone } from '../registrations/registration.service.js';
@@ -138,6 +139,16 @@ export const changePassword = async (accountId: Types.ObjectId, currentPassword:
   await account.save();
   await SessionService.revokeAll(accountId, 'PASSWORD_CHANGED', sessionId, 'customer');
   await audit(accountId, 'customer.password.changed');
+  // The password is already saved: a problem with the notice never fails the request.
+  if (account.email && account.emailVerifiedAt) {
+    await EmailService.send({
+      template: 'customer_password_changed',
+      to: account.email,
+      data: { language: account.preferredLanguage, changedAt: emailDateTime(new Date()), scope: 'others' },
+      related: { type: 'CustomerAccount', id: account._id.toString() },
+      dedupeKey: `customer_password_changed:${account._id.toString()}:v${account.sessionVersion}`,
+    }).catch((error: Error) => console.error(`Password-changed notice could not be queued: ${error.name}`));
+  }
   return account;
 };
 
@@ -193,4 +204,13 @@ export const resetPassword = async (resetToken: string, newPassword: string) => 
   await account.save();
   await SessionService.revokeAll(account._id, 'PASSWORD_RESET', undefined, 'customer');
   await audit(account._id, 'customer.password.reset');
+  if (account.email) {
+    await EmailService.send({
+      template: 'customer_password_changed',
+      to: account.email,
+      data: { language: account.preferredLanguage, changedAt: emailDateTime(new Date()) },
+      related: { type: 'CustomerAccount', id: account._id.toString() },
+      dedupeKey: `customer_password_changed:${reset._id.toString()}`,
+    });
+  }
 };

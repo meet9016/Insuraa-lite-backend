@@ -4,7 +4,8 @@
  * only runs when PROVISIONING_MODE is mock or atlas), and shuts down gracefully on SIGINT/SIGTERM:
  * stop the worker, close tenant database connections, then the platform connection.
  * The extraction worker (AI policy reading) runs on EVERY instance, whatever RUN_JOBS says: a job is
- * processed by the instance whose disk holds its uploaded file.
+ * processed by the instance whose disk holds its uploaded file. The email worker also runs on every
+ * instance (atomic claims; it checks the SMTP login once at startup).
  * Node.js 22.13 or newer is required (pdfjs-dist, openai); older versions stop with a clear message.
  */
 import { createApp } from './app.js';
@@ -17,6 +18,7 @@ import { provisioningWorker } from './jobs/provisioning.worker.js';
 import { setProvisioningNudge } from './modules/platform/atlas/provisioning.service.js';
 import { tenantConnections } from './core/db/tenantConnections.js';
 import { extractionWorker } from './jobs/extraction.worker.js';
+import { emailWorker } from './jobs/email.worker.js';
 
 const [major, minor] = process.versions.node.split('.').map(Number);
 if (major < 22 || (major === 22 && minor < 13)) {
@@ -37,6 +39,8 @@ const startServer = async (): Promise<void> => {
   }
 
   await extractionWorker().start();
+  // Email queue: every instance helps deliver (atomic claims), whatever RUN_JOBS says.
+  await emailWorker().start();
 
   const server: Server = app.listen(env.PORT, () => {
     console.log(`🚀 Insuraa Lite Server running on http://localhost:${env.PORT} in ${env.NODE_ENV} mode`);
@@ -50,6 +54,7 @@ const startServer = async (): Promise<void> => {
       console.log('HTTP server closed.');
       await provisioningWorker.stop();
       await extractionWorker().stop();
+      await emailWorker().stop();
       await tenantConnections.closeAll();
       await disconnectDatabase();
       console.log('Server shutdown complete. Exiting process.');

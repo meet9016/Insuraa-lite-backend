@@ -13,7 +13,7 @@ import './billing/payment.model.js';
 import './credentials/credential.model.js';
 import './sessions/session.model.js';
 import './invitations/invitation.model.js';
-import './email/emailDelivery.model.js';
+import './email/emailJob.model.js';
 import './audit/auditLog.model.js';
 import './atlas/atlasOrganization.model.js';
 import './atlas/atlasProject.model.js';

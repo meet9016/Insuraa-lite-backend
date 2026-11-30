@@ -54,6 +54,10 @@ const linkUrl = (token: string) => `${(env.CUSTOMER_APP_LINK_BASE ?? env.CLIENT_
 const LOCALES: Record<CustomerLanguage, string> = { en: 'en-IN', gu: 'gu-IN', hi: 'hi-IN' };
 const dateIn = (d: Date, lang: CustomerLanguage) => d.toLocaleDateString(LOCALES[lang], { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'Asia/Kolkata' });
 
+EmailService.onDeliveryResult('CustomerInvitation', async ({ relatedId, jobId, status }) => {
+  if (relatedId && Types.ObjectId.isValid(relatedId)) await CustomerInvitation.updateOne({ _id: relatedId, deliveryJobId: new Types.ObjectId(jobId) }, { $set: { deliveryStatus: status } });
+});
+
 const effectiveStatus = (inv: Pick<ICustomerInvitation, 'status' | 'expiresAt'>) => (inv.status === 'PENDING' && inv.expiresAt.getTime() <= Date.now() ? 'EXPIRED' : inv.status);
 
 export const shape = (inv: ICustomerInvitation) => ({
@@ -110,15 +114,21 @@ export const create = async (customerId: string, input: { language: CustomerLang
     if (isDuplicate(e)) throw ApiError.conflict('An invitation was just sent to this customer. Try again in a moment.', 'INVITATION_IN_PROGRESS');
     throw e;
   }
-  const { delivered } = await EmailService.send({
+  // Job id + QUEUED stored first; the final SENT/FAILED comes from send() or the listener below.
+  const jobId = EmailService.newJobId();
+  await CustomerInvitation.updateOne({ _id: inv._id }, { $set: { deliveryJobId: jobId, deliveryStatus: 'QUEUED' } });
+  const result = await EmailService.send({
+    jobId,
     template: 'customer_invitation',
     to: email,
     data: { language: input.language, agencyName: tenant?.name ?? '', code: formatCode(code), expiresOn: dateIn(inv.expiresAt, input.language), link: linkUrl(token) },
     related: { type: 'CustomerInvitation', id: inv._id.toString() },
+    tenantId,
   });
-  if (!delivered) await CustomerInvitation.updateOne({ _id: inv._id }, { $set: { deliveryStatus: 'FAILED' } });
-  await audit({ kind: 'user', id: actorId.toString() }, 'customer.invitation.created', 'CustomerInvitation', inv._id.toString(), { tenantId: tenantId.toString(), customerId, delivered });
-  return shape({ ...inv.toObject({ transform: false }), deliveryStatus: delivered ? 'SENT' : 'FAILED' } as ICustomerInvitation);
+  const deliveryStatus = EmailService.deliveryStatusOf(result);
+  if (deliveryStatus !== 'QUEUED') await CustomerInvitation.updateOne({ _id: inv._id, deliveryJobId: jobId }, { $set: { deliveryStatus } });
+  await audit({ kind: 'user', id: actorId.toString() }, 'customer.invitation.created', 'CustomerInvitation', inv._id.toString(), { tenantId: tenantId.toString(), customerId, delivered: result.accepted });
+  return shape({ ...inv.toObject({ transform: false }), deliveryStatus } as ICustomerInvitation);
 };
 
 export const listForCustomer = async (tenantId: Types.ObjectId, customerId: Types.ObjectId) =>
@@ -177,7 +187,12 @@ export const sendOtp = async (ref: InvitationRef) => {
     const wait = Math.max(1, Math.ceil(((inv.otpLastSentAt?.getTime() ?? 0) + OTP_RESEND_COOLDOWN_MS - now.getTime()) / 1000));
     throw new ApiError(429, `Please wait ${wait} seconds before asking for a new code.`, { retryAfterSec: wait }, 'OTP_RESEND_TOO_SOON');
   }
-  await EmailService.send({ template: 'customer_otp', to: inv.destination, data: { language: inv.language, otp: code, agencyName: tenant.name }, related: { type: 'CustomerInvitation', id: inv._id.toString() } });
+  const sent = await EmailService.send({ template: 'customer_otp', to: inv.destination, data: { language: inv.language, otp: code, agencyName: tenant.name }, related: { type: 'CustomerInvitation', id: inv._id.toString() }, tenantId: inv.tenantId });
+  if (!sent.accepted) {
+    // Never claim a code was sent when it wasn't; this attempt doesn't count against the limits.
+    await CustomerInvitation.updateOne({ _id: inv._id, otpLastSentAt: now }, { $set: { otpLastSentAt: inv.otpLastSentAt ?? null, otpHash: null, otpExpiresAt: null }, $inc: { otpSentCount: -1 } });
+    throw ApiError.serviceUnavailable('We could not send the code right now. Please try again in a few minutes.', 'EMAIL_UNAVAILABLE');
+  }
   return { sentTo: inv.destinationHint, resendAfterSec: OTP_RESEND_COOLDOWN_MS / 1000, expiresInSec: OTP_TTL_MS / 1000 };
 };
 
@@ -242,6 +257,14 @@ export const acceptNew = async (ref: InvitationRef, input: AcceptNewInput): Prom
     });
     await audit({ kind: 'customer', id: result.account._id.toString() }, 'customer.invitation.accepted', 'CustomerInvitation', inv._id.toString(), { tenantId: inv.tenantId.toString(), newAccount: true });
     await audit({ kind: 'customer', id: result.account._id.toString() }, 'customer.link.created', 'CustomerLink', result.link._id.toString(), { tenantId: inv.tenantId.toString() });
+    await EmailService.send({
+      template: 'customer_account_activated',
+      to: inv.destination,
+      data: { language: input.language, name: input.name, agencyName: tenant.name },
+      related: { type: 'CustomerAccount', id: result.account._id.toString() },
+      tenantId: inv.tenantId,
+      dedupeKey: `customer_account_activated:${result.account._id.toString()}`,
+    });
     return result;
   } catch (e) {
     if (isDuplicate(e, 'email')) throw ApiError.conflict('You already have an Insuraa Customer account. Sign in to add this agency.', 'ACCOUNT_EXISTS_SIGN_IN');
@@ -268,6 +291,14 @@ export const linkExisting = async (account: CustomerAccountDocument, ref: Invita
     });
     await audit({ kind: 'customer', id: account._id.toString() }, 'customer.invitation.accepted', 'CustomerInvitation', inv._id.toString(), { tenantId: inv.tenantId.toString(), newAccount: false });
     await audit({ kind: 'customer', id: account._id.toString() }, 'customer.link.created', 'CustomerLink', link._id.toString(), { tenantId: inv.tenantId.toString() });
+    await EmailService.send({
+      template: 'customer_agency_linked',
+      to: inv.destination,
+      data: { language: account.preferredLanguage, agencyName: tenant.name },
+      related: { type: 'CustomerLink', id: link._id.toString() },
+      tenantId: inv.tenantId,
+      dedupeKey: `customer_agency_linked:${link._id.toString()}`,
+    });
     return link;
   } catch (e) {
     if (isDuplicate(e)) throw ApiError.conflict('This agency is already linked to an account.', 'ALREADY_LINKED');

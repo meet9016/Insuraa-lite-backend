@@ -31,6 +31,7 @@ import { currentState } from '../tenants/tenantLifecycle.service.js';
 import * as AuditService from '../audit/audit.service.js';
 import { IAuditLog } from '../audit/auditLog.model.js';
 import * as EmailService from '../email/email.service.js';
+import { emailDate } from '../email/email.config.js';
 import { Invitation, IInvitation, INVITATION_TTL_MS } from './invitation.model.js';
 import { isPlatformAccount } from '../staff/platformRoles.js';
 
@@ -71,21 +72,35 @@ export type AcceptInput = { token: string } & (
   | { mode: 'new'; name: string; password: string; phone?: string }
 );
 
-const sendEmail = async (inv: IInvitation, token: string, tenant: ITenant, inviterName: string, reminder = false) => {
-  const { delivered } = await EmailService.send({
+/**
+ * Emails the invitation. The job id and QUEUED are stored first; the final SENT/FAILED is written
+ * by send() (queue disabled) or by the delivery listener below, never by a later document save.
+ */
+const sendEmail = async (inv: IInvitation, token: string, tenant: ITenant, inviterName: string, reminder = false): Promise<IInvitation['emailStatus']> => {
+  const jobId = EmailService.newJobId();
+  await Invitation.updateOne({ _id: inv._id }, { $set: { emailJobId: jobId, emailStatus: 'QUEUED' } });
+  const result = await EmailService.send({
+    jobId,
     template: reminder ? 'invitation_reminder' : 'invitation',
     to: inv.email,
     data: {
       inviterName,
       organizationName: tenant.name,
       role: inv.role,
-      expiresOn: inv.expiresAt.toISOString().slice(0, 10),
+      expiresOn: emailDate(inv.expiresAt),
       link: invitationLink(token),
     },
     related: { type: 'Invitation', id: inv._id.toString() },
+    tenantId: tenant._id,
   });
-  return delivered ? 'SENT' : env.EMAIL_TRANSPORT === 'disabled' ? 'SKIPPED' : 'FAILED';
+  const status = EmailService.deliveryStatusOf(result);
+  if (status !== 'QUEUED') await Invitation.updateOne({ _id: inv._id, emailJobId: jobId }, { $set: { emailStatus: status } });
+  return status;
 };
+
+EmailService.onDeliveryResult('Invitation', async ({ relatedId, jobId, status }) => {
+  if (relatedId && Types.ObjectId.isValid(relatedId)) await Invitation.updateOne({ _id: relatedId, emailJobId: new Types.ObjectId(jobId) }, { $set: { emailStatus: status } });
+});
 
 /** Creates and emails an invitation. Same response whether or not the email has an account. */
 export const create = async (tenantId: Types.ObjectId, inviter: Inviter, input: { email: string; role: TenantRoleType; agentRef?: Types.ObjectId | null; permissions?: Permission[] }) => {
@@ -135,16 +150,15 @@ export const create = async (tenantId: Types.ObjectId, inviter: Inviter, input: 
     if ((error as { code?: number }).code === 11000) throw ApiError.conflict('An invitation is already pending for this email.', 'ALREADY_INVITED');
     throw error;
   }
-  invitation.emailStatus = await sendEmail(invitation.toObject({ transform: false }) as IInvitation, token, tenant, inviter.name);
-  await invitation.save();
+  const emailStatus = await sendEmail(invitation.toObject({ transform: false }) as IInvitation, token, tenant, inviter.name);
   await AuditService.record({
     actor: { kind: inviter.actorKind, id: inviter.userId.toString() },
     action: 'tenant.invitation.created',
     resourceType: 'Invitation',
     resourceId: invitation._id.toString(),
-    metadata: { tenantId: tenantId.toString(), role: input.role, emailStatus: invitation.emailStatus },
+    metadata: { tenantId: tenantId.toString(), role: input.role, emailStatus },
   });
-  return toPublicInvitation(invitation.toObject({ transform: false }) as IInvitation);
+  return toPublicInvitation({ ...(invitation.toObject({ transform: false }) as IInvitation), emailStatus });
 };
 
 export const list = async (tenantId: Types.ObjectId) => {
@@ -169,16 +183,15 @@ export const resend = async (tenantId: Types.ObjectId, invitationId: string, inv
   invitation.sendCount += 1;
   invitation.lastSentAt = new Date();
   await invitation.save();
-  invitation.emailStatus = await sendEmail(invitation.toObject({ transform: false }) as IInvitation, token, tenant, inviter.name, true);
-  await invitation.save();
+  const emailStatus = await sendEmail(invitation.toObject({ transform: false }) as IInvitation, token, tenant, inviter.name, true);
   await AuditService.record({
     actor: { kind: inviter.actorKind, id: inviter.userId.toString() },
     action: 'tenant.invitation.resent',
     resourceType: 'Invitation',
     resourceId: invitation._id.toString(),
-    metadata: { tenantId: tenantId.toString(), emailStatus: invitation.emailStatus },
+    metadata: { tenantId: tenantId.toString(), emailStatus },
   });
-  return toPublicInvitation(invitation.toObject({ transform: false }) as IInvitation);
+  return toPublicInvitation({ ...(invitation.toObject({ transform: false }) as IInvitation), emailStatus });
 };
 
 export const revoke = async (tenantId: Types.ObjectId, invitationId: string, actor: { userId: Types.ObjectId; actorKind: IAuditLog['actor']['kind'] }) => {

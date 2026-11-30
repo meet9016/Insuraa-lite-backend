@@ -11,3 +11,6 @@ npm-debug.log*
 /uploads/
 *.pdf
 !tests/**/*.pdf
+
+# Email previews written by npm run email:preview
+/tmp/

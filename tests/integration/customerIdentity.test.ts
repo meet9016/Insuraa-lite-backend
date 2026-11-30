@@ -515,6 +515,9 @@ test('forgot password: emailed code -> reset token -> new password; every sessio
   // change-password puts the original back (other devices signed out, this one keeps working)
   const changed = await call('POST', '/v1/customer/auth/change-password', { token: relogin.json.data.tokens.accessToken, body: { currentPassword: NEW, newPassword: PASSWORD } });
   assert.equal(changed.status, 200);
+  const notices = mails(priya, 'customer_password_changed');
+  assert.equal(notices.length, 2, 'one notice for the reset, one for the change');
+  assert.notEqual(notices[0].text, notices[1].text, 'a change keeps this device signed in: different wording');
   assert.equal((await call('GET', '/v1/customer/profile', { token: changed.json.data.tokens.accessToken })).status, 200, 'still bound to its agency');
 });
 

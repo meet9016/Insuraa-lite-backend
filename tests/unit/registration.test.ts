@@ -99,7 +99,6 @@ before(async () => {
     PROVISIONING_WORKER_INTERVAL_MS: '200',
     PROVISIONING_RETRY_BASE_MS: '50',
     ATLAS_HTTP_TIMEOUT_MS: '3000',
-    EMAIL_TRANSPORT: 'outbox',
   });
   m.Reg = await import('../../src/modules/platform/registrations/registration.service.js');
   m.Registration = (await import('../../src/modules/platform/registrations/registration.model.js')).Registration;

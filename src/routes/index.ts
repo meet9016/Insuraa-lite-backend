@@ -7,7 +7,8 @@
  * /v1/platform/auth (super admins and Insuraa staff), /v1/platform/crm (super admins and staff;
  * staff limited to their assigned clients by CrmService) and /v1/platform/* (super admin only:
  * clients, plans, users, provisioning, Atlas organizations, staff management, sales overview).
- * /dev/outbox (emails) and /dev/sms (SMS codes) exist only outside production, with the outbox
+ * /dev/emails (email previews / test sends) and /dev/sms (SMS codes) exist only outside production;
+ * /dev/outbox (captured emails) only under APP_ENV=test. With the outbox
  * transports (local preview of what would be sent).
  */
 import { Router, Request, Response } from 'express';
@@ -37,7 +38,7 @@ import { customerAppRoutes } from '../modules/customer/customerApp.routes.js';
 import { customerAppAccessRoutes } from '../modules/tenant/customerAppAccess/customerAppAccess.routes.js';
 import { customerWorkRoutes } from '../modules/tenant/customerRequests/staff.routes.js';
 import { pushOutbox } from '../modules/platform/customerAccounts/customerPush.js';
-import { outbox } from '../modules/platform/email/email.service.js';
+import { emailDevRoutes, outboxRoute } from '../modules/platform/email/email.dev.routes.js';
 import { smsOutbox } from '../modules/platform/integrations/sms.service.js';
 
 const router = Router();
@@ -99,14 +100,10 @@ router.use('/v1/platform/auth', platformAuthRoutes);
 router.use('/v1/platform/crm', ...requirePlatformTeam, crmRoutes);
 router.use('/v1/platform', ...requirePlatform, superAdminRoutes);
 
-// ---- Development only: read emails that the outbox transport "sent" ----
-if (env.APP_ENV !== 'production' && env.EMAIL_TRANSPORT === 'outbox') {
-  router.get('/dev/outbox', (req: Request, res: Response) => {
-    const to = typeof req.query.to === 'string' ? req.query.to.toLowerCase() : undefined;
-    const messages = outbox.messages.filter((m) => !to || m.to === to).slice(-50).reverse();
-    ApiResponse.success(res, 'Development outbox', messages.map(({ to: recipient, subject, text, template, sentAt }) => ({ to: recipient, subject, text, template, sentAt })));
-  });
-}
+// ---- Development only: email previews and test sends (never in production) ----
+if (env.APP_ENV !== 'production') router.use('/dev', emailDevRoutes());
+// ---- Tests only: read emails captured in memory (APP_ENV=test never uses SMTP) ----
+if (env.APP_ENV === 'test') router.get('/dev/outbox', outboxRoute);
 if (env.APP_ENV !== 'production' && env.PUSH_TRANSPORT === 'outbox') {
   router.get('/dev/push', (_req: Request, res: Response) => {
     ApiResponse.success(res, 'Development push outbox', pushOutbox.messages.slice(-50).reverse().map(({ to, ...m }) => ({ ...m, to: `…${to.slice(-6)}` })));

@@ -8,6 +8,7 @@
 import express, { Application, Request, Response, NextFunction } from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
+import { EMAIL_ASSET_DIR } from './modules/platform/email/email.config.js';
 import cookieParser from 'cookie-parser';
 import morgan from 'morgan';
 import { env } from './config/env.js';
@@ -65,6 +66,9 @@ export const createApp = (): Application => {
       docs: '/api/health',
     });
   });
+
+  // Email images (logo, banners): public, cacheable, only the generated .png/.gif files.
+  app.use('/email-assets', (req: Request, res: Response, next: NextFunction) => (/^\/[a-z0-9-]+\.(png|gif)$/.test(req.path) ? next() : res.status(404).end()), express.static(EMAIL_ASSET_DIR, { maxAge: '7d', index: false, dotfiles: 'deny', fallthrough: false }));
 
   // Mount API routes under /api
   app.use('/api', apiRoutes);

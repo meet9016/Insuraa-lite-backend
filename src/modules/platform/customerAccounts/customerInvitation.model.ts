@@ -39,7 +39,9 @@ export interface ICustomerInvitation {
   status: CustomerInvitationStatus;
   expiresAt: Date;
   invitedBy: Types.ObjectId;
-  deliveryStatus: 'SENT' | 'FAILED' | 'SKIPPED';
+  /** QUEUED until the email worker reports SENT or FAILED (matched by deliveryJobId). */
+  deliveryStatus: 'QUEUED' | 'SENT' | 'FAILED' | 'SKIPPED';
+  deliveryJobId?: Types.ObjectId | null;
   acceptedAccountId?: Types.ObjectId | null;
   acceptedAt?: Date | null;
   revokedAt?: Date | null;
@@ -75,7 +77,8 @@ const customerInvitationSchema = new Schema<ICustomerInvitation>(
     status: { type: String, enum: CUSTOMER_INVITATION_STATUSES, default: 'PENDING' },
     expiresAt: { type: Date, required: true },
     invitedBy: { type: Schema.Types.ObjectId, required: true, immutable: true },
-    deliveryStatus: { type: String, enum: ['SENT', 'FAILED', 'SKIPPED'], default: 'SENT' },
+    deliveryStatus: { type: String, enum: ['QUEUED', 'SENT', 'FAILED', 'SKIPPED'], default: 'SENT' },
+    deliveryJobId: { type: Schema.Types.ObjectId, default: null },
     acceptedAccountId: { type: Schema.Types.ObjectId, default: null },
     acceptedAt: { type: Date, default: null },
     revokedAt: { type: Date, default: null },

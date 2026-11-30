@@ -31,7 +31,11 @@
     "test:roles": "node tests/e2e/rolesAndValidation.e2e.mjs",
     "test:commissions": "node tests/e2e/commissions.e2e.mjs",
     "test:crm": "node tests/e2e/salesCrm.e2e.mjs",
-    "dev:customer-sandbox": "node tests/support/customerAppSandbox.mjs"
+    "dev:customer-sandbox": "node tests/support/customerAppSandbox.mjs",
+    "email:test": "tsx src/scripts/emailTest.ts",
+    "email:sample": "tsx src/scripts/sendSampleMail.ts",
+    "email:preview": "tsx src/scripts/emailPreview.ts",
+    "email:assets": "python scripts/email-assets/generate_email_assets.py"
   },
   "repository": {
     "type": "git",
@@ -56,6 +60,7 @@
     "mongoose": "^9.11.4",
     "morgan": "^1.12.1",
     "multer": "2.5.0",
+    "nodemailer": "^10.6.1",
     "openai": "7.47.0",
     "pdf-lib": "1.17.1",
     "pdfjs-dist": "6.4.299",
@@ -70,6 +75,7 @@
     "@types/morgan": "^1.9.10",
     "@types/multer": "2.3.0",
     "@types/node": "^26.6.6",
+    "@types/nodemailer": "^8.0.2",
     "mongodb-memory-server": "^10.1.4",
     "rimraf": "^6.1.3",
     "tsx": "^4.23.15",

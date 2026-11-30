@@ -149,9 +149,24 @@ const envSchema = z.object({
   // X-Tenant-Id tab binding: require (mismatch or missing header refused) or warn (missing header
   // allowed and logged; a mismatch is always refused). warn is a temporary rollout setting only.
   TENANT_HEADER_MODE: z.enum(['require', 'warn'], { message: 'must be require or warn' }).default('require'),
-  // Email: outbox (kept in memory, readable in development via /api/dev/outbox) or disabled.
-  EMAIL_TRANSPORT: z.enum(['outbox', 'disabled'], { message: 'must be outbox or disabled (no real provider is configured yet)' }).default('outbox'),
-  EMAIL_FROM: z.string().min(3).max(200).default('Insuraa <no-reply@insuraa.local>'),
+  // ---- Email (SMTP, every environment except APP_ENV=test; see modules/platform/email) ----
+  SMTP_HOST: z.string().trim().regex(/^[A-Za-z0-9.-]{1,253}$/, { message: 'must be a host name such as smtp.gmail.com' }).optional(),
+  SMTP_PORT: int('587', 65535).pipe(z.number().min(1, { message: 'must be a port number' })),
+  // true = TLS from the first byte (port 465); false = STARTTLS upgrade (port 587). Default: port === 465.
+  SMTP_SECURE: z.enum(['true', 'false'], { message: 'must be true or false' }).optional(),
+  SMTP_USER: z.string().trim().max(254).optional(),
+  SMTP_PASSWORD: z.string().max(512).optional(),
+  SMTP_FROM_NAME: z.string().trim().regex(/^[^\r\n<>"]{1,80}$/, { message: 'must be a plain name (no line breaks, <, > or ")' }).default('Insuraa'),
+  SMTP_FROM_EMAIL: z.string().trim().email({ message: 'must be an email address' }).optional(),
+  SMTP_REPLY_TO: z.string().trim().email({ message: 'must be an email address' }).optional(),
+  // false = each email is sent while the request waits (still recorded and retried); default true (false in tests).
+  EMAIL_QUEUE_ENABLED: z.enum(['true', 'false'], { message: 'must be true or false' }).optional(),
+  // Further attempts after the first one fails with a temporary error (exponential backoff).
+  EMAIL_RETRY_LIMIT: int('3', 10),
+  EMAIL_WORKER_CONCURRENCY: int('5', 20).pipe(z.number().min(1, { message: 'must be at least 1' })),
+  // Public https base where /email-assets/* (logo, banners) can be fetched by any mail client, e.g.
+  // https://api.insuraa.com/email-assets. Not set (or a local address): images travel inside each email.
+  EMAIL_ASSET_BASE_URL: z.string().url({ message: 'must be a URL' }).optional(),
   // ---- AI policy extraction (backend only; never in a frontend variable) ----
   // Default: false in production (needs business approval for customer data), true elsewhere.
   AI_EXTRACTION_ENABLED: z.enum(['true', 'false'], { message: 'must be true or false' }).optional(),
@@ -197,7 +212,11 @@ const envSchema = z.object({
 
 type RawEnv = z.infer<typeof envSchema>;
 
-export type Env = Omit<RawEnv, 'APP_ENV' | 'PLATFORM_MONGODB_URI' | 'ATLAS_TENANT_ACCESS_CIDRS' | 'SMS_PROVIDER' | 'GST_VERIFICATION_PROVIDER' | 'AI_EXTRACTION_ENABLED' | 'OPENAI_BASE_URL' | 'MALWARE_SCAN_MODE' | 'PUSH_TRANSPORT'> & {
+export type Env = Omit<RawEnv, 'APP_ENV' | 'PLATFORM_MONGODB_URI' | 'ATLAS_TENANT_ACCESS_CIDRS' | 'SMS_PROVIDER' | 'GST_VERIFICATION_PROVIDER' | 'AI_EXTRACTION_ENABLED' | 'OPENAI_BASE_URL' | 'MALWARE_SCAN_MODE' | 'PUSH_TRANSPORT' | 'SMTP_SECURE' | 'EMAIL_QUEUE_ENABLED' | 'SMTP_FROM_EMAIL'> & {
+  SMTP_SECURE: boolean;
+  EMAIL_QUEUE_ENABLED: boolean;
+  /** Sender address: SMTP_FROM_EMAIL, else SMTP_USER when that is an email address. */
+  SMTP_FROM_EMAIL?: string;
   MALWARE_SCAN_MODE: 'clamav' | 'dev_skip';
   PUSH_TRANSPORT: 'outbox' | 'disabled';
   AI_EXTRACTION_ENABLED: boolean;
@@ -392,6 +411,25 @@ export const parseEnv = (source: Record<string, string | undefined>): ParseEnvRe
 
   if (appEnv === 'production' && data.TENANT_HEADER_MODE !== 'require') warnings.push('TENANT_HEADER_MODE=warn lets requests without X-Tenant-Id through; switch back to require after the rollout.');
 
+  // ---- Email (SMTP) ----
+  // Missing SMTP never stops the server: emails are then recorded as FAILED (EMAIL_NOT_CONFIGURED)
+  // and online registration answers "unavailable". Tests never use SMTP (in-memory capture).
+  for (const old of ['EMAIL_TRANSPORT', 'EMAIL_FROM', 'SMTP_PASS'] as const) {
+    if (input[old] !== undefined) warnings.push(`${old} is no longer read${old === 'SMTP_PASS' ? ': rename it to SMTP_PASSWORD' : old === 'EMAIL_FROM' ? ': use SMTP_FROM_NAME and SMTP_FROM_EMAIL' : ': email is always sent over SMTP'}.`);
+  }
+  if ((data.SMTP_USER === undefined) !== (data.SMTP_PASSWORD === undefined)) add(data.SMTP_USER === undefined ? 'SMTP_USER' : 'SMTP_PASSWORD', 'SMTP_USER and SMTP_PASSWORD must be set together');
+  if (!data.SMTP_HOST && (data.SMTP_USER || data.SMTP_FROM_EMAIL)) add('SMTP_HOST', 'is required when SMTP_USER or SMTP_FROM_EMAIL is set');
+  const smtpUserIsEmail = !!data.SMTP_USER && z.string().email().safeParse(data.SMTP_USER).success;
+  const fromEmail = data.SMTP_FROM_EMAIL ?? (smtpUserIsEmail ? data.SMTP_USER : undefined);
+  if (data.SMTP_HOST && !fromEmail) add('SMTP_FROM_EMAIL', 'is required (the sender address) when SMTP_USER is not an email address');
+  const smtpSecure = data.SMTP_SECURE !== undefined ? data.SMTP_SECURE === 'true' : data.SMTP_PORT === 465;
+  if (data.SMTP_HOST && /^smtp\.gmail\.com$/i.test(data.SMTP_HOST) && data.SMTP_PASSWORD && /\s/.test(data.SMTP_PASSWORD)) {
+    warnings.push('SMTP_PASSWORD contains spaces: a Gmail App Password is the 16 letters without spaces.');
+  }
+  if (appEnv !== 'test' && !data.SMTP_HOST) warnings.push('SMTP is not configured (SMTP_HOST): no email can be sent and online registration is unavailable.');
+  if (appEnv === 'production' && data.SMTP_HOST && !smtpSecure && data.SMTP_PORT !== 587) warnings.push('SMTP uses neither port 465 (TLS) nor 587 (STARTTLS); make sure the connection is encrypted.');
+  const queueEnabled = data.EMAIL_QUEUE_ENABLED !== undefined ? data.EMAIL_QUEUE_ENABLED === 'true' : appEnv !== 'test';
+
   if (problems.length) return { ok: false, problems };
 
   return {
@@ -409,6 +447,10 @@ export const parseEnv = (source: Record<string, string | undefined>): ParseEnvRe
       PUSH_TRANSPORT: pushTransport,
       AI_EXTRACTION_ENABLED: aiEnabled,
       OPENAI_BASE_URL: openaiBaseUrl.replace(/\/+$/, ''),
+      SMTP_SECURE: smtpSecure,
+      SMTP_FROM_EMAIL: fromEmail,
+      EMAIL_QUEUE_ENABLED: queueEnabled,
+      EMAIL_ASSET_BASE_URL: data.EMAIL_ASSET_BASE_URL?.replace(/\/+$/, ''),
     },
   };
 };

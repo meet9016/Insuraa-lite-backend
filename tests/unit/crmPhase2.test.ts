@@ -59,7 +59,6 @@ before(async () => {
     PLATFORM_MONGODB_URI: rs.getUri('insuraa_platform_crm_phase2_test'),
     CREDENTIAL_ENCRYPTION_KEY: crypto.randomBytes(32).toString('base64'),
     PROVISIONING_MODE: 'off',
-    EMAIL_TRANSPORT: 'disabled',
   });
   ctx = await import('../../src/core/context/requestContext.js');
   models = await import('../../src/core/db/tenantModels.js');

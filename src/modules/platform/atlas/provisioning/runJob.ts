@@ -83,7 +83,7 @@ async function handleFailure(job: JobDoc, error: ProvisioningError) {
     job.nextRetryAt = new Date(Date.now() + env.PROVISIONING_CAPACITY_RETRY_MS);
     await job.save();
     await setTenantInfraStatus(job.tenantId, 'WAITING_CAPACITY');
-    await notifySuperAdmins('capacity_waiting', { organizationName: tenant?.name ?? 'a client' }, job._id.toString());
+    await notifySuperAdmins('capacity_waiting', { organizationName: tenant?.name ?? 'a client' }, job._id.toString(), 'waiting', job.tenantId);
   } else if (error.retryable && job.attempts + 1 < job.maxAttempts) {
     job.attempts += 1;
     job.status = 'PENDING';
@@ -96,7 +96,7 @@ async function handleFailure(job: JobDoc, error: ProvisioningError) {
     await job.save();
     await setTenantInfraStatus(job.tenantId, 'FAILED_NEEDS_REVIEW');
     await syncProvisioningLifecycle(job.tenantId, true, `Provisioning failed: ${job.errorCode}`);
-    await notifySuperAdmins('provisioning_failed', { organizationName: tenant?.name ?? 'a client', step: job.currentStep ?? 'n/a', errorCode: job.errorCode }, job._id.toString());
+    await notifySuperAdmins('provisioning_failed', { organizationName: tenant?.name ?? 'a client', step: job.currentStep ?? 'n/a', errorCode: job.errorCode ?? 'UNKNOWN' }, job._id.toString(), `attempt-${job.attempts}`, job.tenantId);
   }
 
   await AuditService.record({

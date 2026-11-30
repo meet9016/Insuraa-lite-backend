@@ -34,7 +34,10 @@ export interface IInvitation {
   /** Staff: what the Admin chose when inviting; copied to the membership on acceptance. */
   permissionGrants?: Permission[];
   permissionDenials?: Permission[];
-  emailStatus: 'SENT' | 'FAILED' | 'SKIPPED';
+  /** QUEUED until the email worker reports SENT or FAILED (matched by emailJobId). */
+  emailStatus: 'QUEUED' | 'SENT' | 'FAILED' | 'SKIPPED';
+  /** The email job of the latest send; older jobs can't overwrite emailStatus. */
+  emailJobId?: Types.ObjectId | null;
   sendCount: number;
   lastSentAt?: Date | null;
   createdAt: Date;
@@ -63,7 +66,8 @@ const invitationSchema = new Schema<IInvitation>(
     agentRef: { type: Schema.Types.ObjectId, default: null, immutable: true },
     permissionGrants: { type: [{ type: String, enum: PERMISSIONS }], default: [] },
     permissionDenials: { type: [{ type: String, enum: PERMISSIONS }], default: [] },
-    emailStatus: { type: String, enum: ['SENT', 'FAILED', 'SKIPPED'], default: 'SKIPPED' },
+    emailStatus: { type: String, enum: ['QUEUED', 'SENT', 'FAILED', 'SKIPPED'], default: 'SKIPPED' },
+    emailJobId: { type: Schema.Types.ObjectId, default: null },
     sendCount: { type: Number, default: 0, min: 0 },
     lastSentAt: { type: Date, default: null },
   },

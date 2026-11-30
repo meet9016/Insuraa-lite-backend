@@ -314,6 +314,7 @@ export const changePassword = async (userId: Types.ObjectId | string, input: Cha
   await user.save();
   await SessionService.revokeAll(user._id, 'PASSWORD_CHANGED', currentSid);
   await audit('auth.password.changed', user._id);
+  await PasswordResetService.sendChangedNotice(user, 'others', `${user._id.toString()}:v${user.sessionVersion}`);
   return user;
 };
 

@@ -4,16 +4,18 @@
  * request(): always answers the same way (no account enumeration). If the email belongs to an
  * active account, a one-time 1-hour token is created and emailed as a link to the right frontend.
  * Only its hash is stored. reset(): claims the token atomically, sets the new password chosen by
- * the user, clears mustChangePassword, and signs the user out of every device.
+ * the user, clears mustChangePassword, signs the user out of every device and emails a
+ * "password changed" security notice.
  * Nobody but the account owner ever chooses or sees the new password.
  */
 import crypto from 'node:crypto';
 import { env } from '../../../config/env.js';
 import { ApiError } from '../../../core/http/apiError.js';
 import * as EmailService from '../email/email.service.js';
+import { emailDateTime } from '../email/email.config.js';
 import * as AuditService from '../audit/audit.service.js';
 import * as SessionService from '../sessions/session.service.js';
-import { User } from './user.model.js';
+import { IUser, User } from './user.model.js';
 import { PasswordReset } from './passwordReset.model.js';
 import { isPlatformAccount } from '../staff/platformRoles.js';
 
@@ -42,6 +44,22 @@ export const request = async (email: string, requestedBy: 'user' | 'super_admin'
   });
 };
 
+/**
+ * Security notice after a password change. scope: 'all' devices were signed out (reset), or all
+ * 'others' (changed while signed in). The password is already saved, so a problem here never fails
+ * the request.
+ */
+export const sendChangedNotice = async (user: IUser, scope: 'all' | 'others', eventId: string): Promise<void> => {
+  const base = (isPlatformAccount(user) ? env.SUPERADMIN_CLIENT_URL : env.CLIENT_URL).replace(/\/+$/, '');
+  await EmailService.send({
+    template: 'password_changed',
+    to: user.email,
+    data: { changedAt: emailDateTime(new Date()), link: `${base}/login`, scope },
+    related: { type: 'User', id: user._id.toString() },
+    dedupeKey: `password_changed:${eventId}`,
+  }).catch((error: Error) => console.error(`Password-changed notice could not be queued: ${error.name}`));
+};
+
 export const reset = async (token: string, newPassword: string): Promise<void> => {
   if (typeof token !== 'string' || token.length < 20 || token.length > 200) throw ApiError.badRequest('This reset link is invalid or has expired.');
   const claimed = await PasswordReset.findOneAndUpdate(
@@ -59,6 +77,8 @@ export const reset = async (token: string, newPassword: string): Promise<void> =
   await SessionService.revokeAll(user._id, 'PASSWORD_RESET');
   // Other outstanding reset links for this user stop working too.
   await PasswordReset.updateMany({ userId: user._id, usedAt: null }, { $set: { usedAt: new Date() } });
+  // Security notice: if someone else reset it, the owner learns at once.
+  await sendChangedNotice(user, 'all', claimed._id.toString());
   await AuditService.record({
     actor: { kind: 'user', id: user._id.toString() },
     action: 'auth.password.reset_completed',

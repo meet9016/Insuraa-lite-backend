@@ -127,7 +127,6 @@ const baseEnv: NodeJS.ProcessEnv = {
   CREDENTIAL_ENCRYPTION_KEY: ENC_KEY,
   RATE_LIMIT_MAX_REQUESTS: '100000',
   AUTH_RATE_LIMIT_MAX_REQUESTS: '100000',
-  EMAIL_TRANSPORT: 'outbox',
 };
 const serverEnv: NodeJS.ProcessEnv = {
   ...baseEnv,
@@ -388,6 +387,9 @@ try {
   const noAuthChange = await call('POST', '/v1/auth/change-password', { body: { currentPassword: PW.owner, newPassword: PW.changed } });
   check('D: change password needs a signed-in user', noAuthChange.status === 401);
   const changed = await call('POST', '/v1/auth/change-password', { token: xyzOwnerTok, body: { currentPassword: PW.owner, newPassword: PW.changed } });
+  const changeMail = await call('GET', `/dev/outbox?to=${encodeURIComponent('owner@xyz.test')}`, { scanSkip: true });
+  const changeNotice = (changeMail.json.data ?? []).find((m: any) => m.template === 'password_changed');
+  check('D: changing the password while signed in emails a security notice (other devices signed out)', !!changeNotice && changeNotice.text.includes('every other device'));
   const oldTokenAfter = await call('GET', '/v1/auth/me', { token: xyzOwnerTok });
   const oldPwLogin = await call('POST', '/v1/auth/login', { body: { email: 'owner@xyz.test', password: PW.owner } });
   const newPwLogin = await call('POST', '/v1/auth/login', { body: { email: 'owner@xyz.test', password: PW.changed } });

@@ -35,7 +35,6 @@ before(async () => {
     PLATFORM_MONGODB_URI: rs.getUri('crm_activity_test'),
     CREDENTIAL_ENCRYPTION_KEY: crypto.randomBytes(32).toString('base64'),
     PROVISIONING_MODE: 'off',
-    EMAIL_TRANSPORT: 'disabled',
   });
   await mongoose.connect(process.env.PLATFORM_MONGODB_URI);
   Activity = await import('../../src/modules/platform/tenants/tenantActivity.service.js');

@@ -398,11 +398,61 @@ agency DB     customers              unchanged: the account links to it, never c
   staff-only fields (commission, reference by, notes, history, intermediary, created/updated by, internal ids)
   are never returned. Family: other members' names and relationships only; a member's coverage lists only the
   customer's OWN policies on which that person is insured. Agents shown: name, work phone, contact email.
-- **Sandbox for app development**: `npm run dev:customer-sandbox` (in-memory DB, seeded, port 5000; emails at
-  `GET /api/dev/outbox?to=<email>`). Tests: `tests/integration/customerIdentity.test.ts`.
-- **Not yet available in production**: an email provider (only `outbox`/`disabled` exist) and an SMS provider. Email
-  goes through the `EmailTransport` interface (`email.service.ts`): a real provider is a new transport class plus
-  an `EMAIL_TRANSPORT` value; invitation and authentication code only call `EmailService.send` and don't change.
+- **Sandbox for app development**: `npm run dev:customer-sandbox` (in-memory DB, seeded, port 5000, APP_ENV=test;
+  emails captured at `GET /api/dev/outbox?to=<email>`). Tests: `tests/integration/customerIdentity.test.ts`.
+- **Not yet available in production**: an SMS provider. Email is sent over SMTP (see "Email" below).
+
+## Email (SMTP, queue, templates)
+
+Code: `src/modules/platform/email/`, worker `src/jobs/email.worker.ts`. Business code only calls
+`EmailService.send({ template, to, data, related, tenantId, dedupeKey })`; no controller or route builds email.
+
+```
+send() ── check recipient + template data ── encrypt data ── EmailJob (platform DB, PENDING)
+             │ invalid / incomplete / SMTP not configured -> FAILED at once (recorded, never "sent")
+             ▼
+email worker (every API instance, atomic claim + 2-min lease, EMAIL_WORKER_CONCURRENCY at once)
+   render template (HTML + plain text) -> SMTP (pooled Nodemailer, TLS) -> SENT, data deleted
+   temporary error (timeout, connection, 4xx, login) -> RETRYING, backoff 30 s / 2 min / 8 min ...
+   permanent error (bad address, 5xx) or EMAIL_RETRY_LIMIT used -> FAILED, data deleted
+   -> onDeliveryResult(relatedType) listeners: invitation emailStatus, customer invitation deliveryStatus
+```
+
+- **Outcome of send()**: `QUEUED` / `SENT` / `DUPLICATE` (accepted) or `FAILED` / `NOT_CONFIGURED` (not accepted).
+  Accepted is not delivered: records show `QUEUED` until the worker reports `SENT` or `FAILED` (matched by job id,
+  so an older email can't overwrite a newer one's status). `EMAIL_QUEUE_ENABLED=false` sends during the request.
+- **Duplicates**: `dedupeKey` per business event (workspace ready per client, trial/plan notices per date, welcome
+  per registration, Super Admin notices per job attempt): a repeated job run never emails twice.
+- **What is stored** (`emailjobs`, deleted 90 days after finishing): template, recipient, subject, status, attempts,
+  error category, SMTP reply code, message id, tenant and related record. The data (links, tokens, OTPs) only
+  encrypted (AES-256-GCM, key derived from CREDENTIAL_ENCRYPTION_KEY) and only until the job finishes. Bodies are
+  never stored; logs carry job id, template and category only.
+- **Templates** (`email.registry.ts`, 23): account (verification, registration notice, password reset, password
+  changed), workspace (invitation, reminder, welcome, workspace ready, trial reminder / ended, plan past due /
+  suspended), Super Admin (provisioning failed, capacity, trial ended, cleanup eligible, smtp_test), customer app in en/hi/gu
+  (invitation, OTP, reset code, password changed, account activated, agency linked). All values escaped, only
+  http(s) links, HTML and plain text from the same content.
+- **Design system** (`design/`): an email is a HERO (logo inside it, label pill, icon or status pill, display
+  headline, introduction, pill button, optional product graphic in a second column) plus rounded SECTIONS
+  ("01 / Label" kicker, title, blocks) on a soft canvas, max 640 px, columns stack on phones. Blocks: paragraph,
+  button, one-time code (a cell per digit), invitation pass (monogram + facts), facts row, details, notice, steps
+  (icons, dotted dividers), large stat, timeline, fallback link. Six patterns: A invitation (tinted, workspace or
+  policies graphic, pass, next steps), B codes/verification (white, centred, no graphic), C security (white, icon,
+  "was this not you?"), D welcome (mint, the one animation, first steps), E trial/plan status (stat + timeline,
+  calm), F Super Admin (white, dense facts, no graphic). Tokens: `design/tokens.ts` (type scale, tints, icons).
+- **Images**: `public/email-assets` — logo (brand kit), 15 line icons, 2 product graphics (workspace, policies),
+  the welcome animation (`visual-welcome.gif`), and 4 PRODUCT DEMOS (`demo-team|policy|renewals|customer.gif`,
+  `scripts/email-assets/demos.py`): framed walkthroughs of real Insuraa screens (a member joins, a policy PDF is
+  read, a follow-up is completed, the customer app), 77-164 KB each, first frame = a complete screen (+ `.png`).
+  Demos sit in FEATURE sections (tinted text card beside the framed demo, sides alternating, centred kicker and
+  title) in welcome, workspace ready, invitations and the customer emails; onboarding heroes carry a 01/02/03
+  contents index. Never in code, security or Super Admin emails. Generated ahead of time
+  by `npm run email:assets` (Python + Pillow); no text inside images. Served at `/email-assets/*`.
+  `EMAIL_ASSET_BASE_URL` (public https) -> hosted `<img>`; otherwise attached to each email (cid:).
+- **Tests** (APP_ENV=test) never use SMTP: an in-memory capture (`outbox`), readable at `GET /api/dev/outbox`.
+- **Developer tools** (never in production): `GET /api/dev/emails` gallery (every template, every language, HTML +
+  text), `POST /api/dev/emails/<template>/send {"to"}` (localhost only, 20 per 10 min), `GET /api/dev/emails/jobs`;
+  `npm run email:test -- --verify | --to you@x [--template name] [--lang gu]`; `npm run email:preview`.
 
 ## Folder map (backend `src/`)
 
@@ -438,4 +488,5 @@ reached through `tenantModels()` (the client's own database). See `CONVENTIONS.m
 | `tests/unit/extraction.test.ts` (in `test:unit`) | AI policy extraction with generated PDFs and a mock OpenAI: 12-page limit on every path, credits, recovery, isolation |
 | `tests/unit/autoSetup.test.ts` (in `test:unit`) | zero-touch save: customer from the PDF (PAN, pincode), matching by PAN, filling gaps, family tree, no duplicates, parallel saves, rollback, agents |
 | `tests/unit/policyCredits.test.ts` (in `test:unit`) | policy credits: plan limit, agents' allocations and limits, refunds, parallel uploads and allocations, isolation, agents saving from their upload |
+| `tests/unit/email.test.ts` (in `test:unit`) | email: every template/language (HTML + text, escaping, no codes in subjects), queue (retries, backoff, permanent failures, dedupe, encrypted payload, lease recovery), SMTP config and error classification |
 | `tests/unit/generateModule.test.ts` (in `test:unit`) | `npm run make` on a temporary copy of the backend: layered files, tenant-scoped model registered in `tenantModels.ts`, the copy compiles |
