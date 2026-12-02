@@ -31,7 +31,7 @@ export const purgeDeletedDocuments = async () => {
   const tenants = (await Tenant.find({ 'infra.status': { $in: ['READY', 'LEGACY_SHARED'] } }).lean()) as ITenant[];
   for (const tenant of tenants) {
     await inAgency(tenant, async () => {
-      const { VaultDocument } = tenantModels();
+      const { VaultDocument, CustomerFile } = tenantModels();
       const due = await VaultDocument.find({ status: 'deleted', purgeAfter: { $lte: new Date() }, 'versions.removedAt': null }).limit(500);
       for (const doc of due) {
         for (const v of doc.versions) {
@@ -40,6 +40,14 @@ export const purgeDeletedDocuments = async () => {
           v.removedAt = new Date();
         }
         await doc.save();
+        purged++;
+      }
+      // The agency's own deleted files (customerFiles), after the same retention.
+      const files = await CustomerFile.find({ deletedAt: { $ne: null }, purgedAt: null, purgeAfter: { $lte: new Date() } }).select('storageKey').limit(500).lean();
+      for (const f of files) {
+        const removed = await getVaultStore().remove(f.storageKey).then(() => true, () => false);
+        if (!removed) continue;
+        await CustomerFile.updateOne({ _id: f._id }, { $set: { purgedAt: new Date() } });
         purged++;
       }
     }).catch((e) => console.warn(`🗂️ Vault purge skipped for ${tenant._id}: ${(e as Error).message}`));

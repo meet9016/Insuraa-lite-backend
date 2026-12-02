@@ -3,6 +3,10 @@
  * Unknown fields (including tenantId) are stripped from the body.
  */
 import { z } from 'zod';
+import { objectId } from '../../../core/validation/common.js';
+import { NOTE_TYPES } from '../customerNotes/customerNote.model.js';
+import { GROUP_TYPES, RELATIONSHIPS } from '../familyGroups/familyGroup.model.js';
+import { CODE_PATTERN } from '../codes/codes.js';
 import { mobileOrMasked, notFutureDate, optionalPincode } from '../../../core/validation/fields.js';
 
 /** Optional email: a valid address, or empty / left out (policy PDFs often mask it). */
@@ -79,7 +83,48 @@ export const bookQuerySchema = z.object({
   sort: z.enum(['premium', 'name', 'policies', 'renewal', 'newest']).default('premium'),
   // Optional direction from a column header; without it each sort keeps its usual direction.
   dir: z.enum(['asc', 'desc']).optional(),
+  /** Agent of one of the customer's policies, or the customer's owner; none: no agent at all. */
+  agentId: z.union([objectId, z.literal('none')]).optional(),
+  /** A group code, or none: customers without a group. */
+  groupCode: z.string().trim().max(20).optional(),
+  status: z.enum(['Lead', 'Active', 'Inactive']).optional(),
+  /** Insurance Type Master code of one of the customer's policies. */
+  insuranceType: z.string().trim().max(40).optional(),
+  active: z.enum(['yes', 'no']).optional(),
+  /** Open renewals ending within 30 / 60 / 90 days, or overdue. */
+  renewal: z.enum(['30', '60', '90', 'overdue']).optional(),
+  createdFrom: z.string().date('Use YYYY-MM-DD').optional(),
+  createdTo: z.string().date('Use YYYY-MM-DD').optional(),
 });
+
+const EVENT_KINDS = ['note', 'followup', 'renewal', 'policy', 'document', 'customer'] as const;
+export const timelineQuerySchema = z.object({
+  page: z.coerce.number().int().min(1).default(1),
+  limit: z.coerce.number().int().min(1).max(100).default(20),
+  /** Comma-separated kinds; left out: all. */
+  kinds: z
+    .string()
+    .max(80)
+    .transform((s) => s.split(',').filter(Boolean))
+    .pipe(z.array(z.enum(EVENT_KINDS)))
+    .optional(),
+  noteType: z.enum(NOTE_TYPES).optional(),
+  policyId: objectId.optional(),
+  search: z.string().trim().max(100).optional(),
+});
+export type TimelineQuery = z.infer<typeof timelineQuerySchema>;
+
+/** Put a customer in an existing group (groupId) or a new one (newGroup). */
+export const assignGroupSchema = z
+  .object({
+    groupId: objectId.optional(),
+    newGroup: z.object({ name: z.string().trim().min(2, 'Enter the group name').max(120), groupType: z.enum(GROUP_TYPES).default('Family'), code: z.string().trim().toUpperCase().regex(CODE_PATTERN, 'Use 2 to 20 letters, digits or dashes').optional() }).strict().optional(),
+    relationship: z.enum(RELATIONSHIPS).default('Other'),
+    movePolicies: z.boolean().default(false),
+  })
+  .strict()
+  .refine((v) => !!v.groupId !== !!v.newGroup, 'Choose a group or enter a new one.');
+export type AssignGroupInput = z.infer<typeof assignGroupSchema>;
 export const checkDuplicatesSchema = z
   .object({ name: z.string().trim().max(120).optional(), phone: z.string().trim().max(30).optional(), email: z.string().trim().max(120).optional(), dateOfBirth: z.string().max(20).optional() })
   .strict();

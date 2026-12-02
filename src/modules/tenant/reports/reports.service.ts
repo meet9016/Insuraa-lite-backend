@@ -360,7 +360,7 @@ const renewals: ReportDef = {
     const policies = await Policy.find({ ...policyScope(), status: { $nin: ['Cancelled', 'Draft'] }, endDate: { $gte: new Date(now - 30 * DAY), $lte: new Date(now + 90 * DAY) } }).select(POLICY_FIELDS).sort({ endDate: 1 }).limit(MAX_ROWS).lean();
     const [l, followUps] = await Promise.all([lookups(policies), FollowUp.find({ policyId: { $in: policies.map((p) => p._id) } }).select('policyId dueAt status outcome notes type updatedAt').sort({ dueAt: -1 }).lean()]);
     const fuBy = new Map<string, typeof followUps>();
-    for (const f of followUps) fuBy.set(f.policyId.toString(), [...(fuBy.get(f.policyId.toString()) ?? []), f]);
+    for (const f of followUps) fuBy.set(f.policyId!.toString(), [...(fuBy.get(f.policyId!.toString()) ?? []), f]);
     const rows: Row[] = policies.map((p) => {
       const left = Math.ceil((p.endDate.getTime() - now) / DAY);
       const fus = fuBy.get(p._id.toString()) ?? [];
@@ -395,7 +395,7 @@ const renewals: ReportDef = {
         { label: 'No follow-up yet', value: rows.filter((r) => r.followUp === 'Not scheduled').length, kind: 'number', note: 'Schedule one from the policy' },
       ],
       charts: [{ title: 'Renewals by window', kind: 'number', points: ['Overdue', 'This week', 'In 30 days', 'In 60 days', 'In 90 days'].map((b) => ({ label: b, value: count(b) })) }],
-      notes: ['Touchpoints are the follow-ups recorded against the policy. Insuraa does not send renewal reminders automatically yet, so there is no delivery status.'],
+      notes: ['Touchpoints are the follow-ups recorded against the policy. Reminders sent from the Premium Calendar are on the customer’s timeline.'],
     };
   },
 };

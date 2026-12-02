@@ -33,6 +33,9 @@ import { assertCustomerAccess, familyScope, newOwner } from '../customers/custom
 import { effectiveStatus } from '../policies/policy.service.js';
 import { FamilyMember, IFamilyGroup } from './familyGroup.model.js';
 import { agentRefs } from '../agents/agent.directory.js';
+import { ensureCodes } from '../codes/codes.js';
+import * as RenewalService from '../renewals/renewal.service.js';
+import { annualPremiumPaise, isOpen } from '../renewals/renewal.rules.js';
 import { ExportFamilyGroupsQuery, FamilyGroupInput, ListFamilyGroupsQuery, MemberInput } from './familyGroup.validation.js';
 
 const keyOf = (name: string) => name.trim().toLowerCase().replace(/\s+/g, ' ');
@@ -68,7 +71,9 @@ const ensureFamilyIndexes = async () => {
 };
 
 const duplicateName = (error: unknown) => {
-  if ((error as { code?: number }).code === 11000) return ApiError.conflict('A family group with this name already exists.', 'DUPLICATE');
+  const e = error as { code?: number; keyPattern?: Record<string, unknown> };
+  if (e.code === 11000 && e.keyPattern && 'code' in e.keyPattern) return ApiError.conflict('Another group already has this group code.', 'DUPLICATE_CODE');
+  if (e.code === 11000) return ApiError.conflict('A family group with this name already exists.', 'DUPLICATE');
   return error;
 };
 
@@ -104,7 +109,7 @@ const groupFilter = async (q: ExportFamilyGroupsQuery) => {
   const filter: Record<string, unknown> = { ...familyScope() };
   if (q.search) {
     const rx = new RegExp(escapeRegex(q.search.trim()), 'i');
-    filter.$or = [{ name: rx }, { primaryContactName: rx }, { primaryContactMobile: rx }, { secondaryMobile: rx }, { 'members.name': rx }, { 'members.mobile': rx }];
+    filter.$or = [{ name: rx }, { code: rx }, { primaryContactName: rx }, { primaryContactMobile: rx }, { secondaryMobile: rx }, { 'members.name': rx }, { 'members.mobile': rx }];
   }
   if (q.size === 'small') filter['members.2'] = { $exists: false };
   if (q.size === 'large') filter['members.2'] = { $exists: true };
@@ -112,7 +117,13 @@ const groupFilter = async (q: ExportFamilyGroupsQuery) => {
   return filter;
 };
 
+/** Codes are unique in the company, so an agent typing one could learn of other agents' groups. */
+const assertMayTypeCode = (code?: string) => {
+  if (code && currentAgentId()) throw ApiError.forbidden('Group codes are given automatically. Only your company can change one.', 'GROUP_CODE_LOCKED');
+};
+
 export const list = async (q: ListFamilyGroupsQuery) => {
+  await ensureCodes();
   const { FamilyGroup, Policy } = tenantModels();
   const filter = await groupFilter(q);
   const dir = q.sortDir === 'desc' ? -1 : 1;
@@ -150,8 +161,17 @@ export const list = async (q: ListFamilyGroupsQuery) => {
   };
 };
 
+const OPTIONS_LIMIT = 10_000;
+/** Every group's code and name, for filters (all of them, not one page). */
+export const options = async () => {
+  await ensureCodes();
+  const rows = await tenantModels().FamilyGroup.find(familyScope()).select('name code').sort({ name: 1, _id: 1 }).collation({ locale: 'en', strength: 2 }).limit(OPTIONS_LIMIT).lean();
+  return rows.map((g) => ({ _id: g._id.toString(), name: g.name, code: g.code ?? null }));
+};
+
 export const get = async (id: string) => {
   assertObjectId(id, 'family group');
+  await ensureCodes();
   const { FamilyGroup, Policy, Customer } = tenantModels();
   const group = await FamilyGroup.findOne({ _id: new Types.ObjectId(id), ...familyScope() }).select('-phoneKeys -last4Keys -emailKeys -nameKeys').lean();
   if (!group) throw ApiError.notFound('Family group not found');
@@ -163,17 +183,19 @@ export const get = async (id: string) => {
     .lean();
   const memberCustomers = group.members.map((m) => m.customerId).filter((c): c is Types.ObjectId => !!c);
   const [customers, agents] = await Promise.all([
-    Customer.find({ _id: { $in: [...policies.map((p) => p.customerId), ...memberCustomers] } }).select('name phone email').lean(),
+    Customer.find({ _id: { $in: [...policies.map((p) => p.customerId), ...memberCustomers] } }).select('name code phone email').lean(),
     agentRefs(policies.map((p) => p.agentId)),
   ]);
-  const byId = new Map(customers.map((c) => [c._id.toString(), { _id: c._id, name: c.name, phone: c.phone, email: c.email ?? null }]));
+  const byId = new Map(customers.map((c) => [c._id.toString(), { _id: c._id, name: c.name, code: c.code ?? null, phone: c.phone, email: c.email ?? null }]));
+  const { statsOf, combined } = await portfolio(group._id, memberCustomers);
   const [withUsers] = await attachUsers([{ ...group }], ['createdBy', 'updatedBy']);
   const owner = group.ownerAgentId ? (await agentRefs([group.ownerAgentId])).get(group.ownerAgentId.toString()) : null;
   return {
     ...withUsers,
     owner: owner ? { _id: owner._id.toString(), name: owner.name } : null,
     hiddenPolicies,
-    members: group.members.map((m) => ({ ...m, customer: m.customerId ? (byId.get(m.customerId.toString()) ?? null) : null })),
+    members: group.members.map((m) => ({ ...m, customer: m.customerId ? (byId.get(m.customerId.toString()) ?? null) : null, stats: m.customerId ? statsOf(m.customerId) : null })),
+    combined,
     policies: policies.map((p) => ({
       ...p,
       insuredPersons: (p.insuredPersons ?? []).map((ip) => ({ name: ip.name, relationship: ip.relationship ?? null })),
@@ -182,6 +204,27 @@ export const get = async (id: string) => {
       agent: p.agentId ? (agents.get(p.agentId.toString()) ?? null) : null,
     })),
   };
+};
+
+/**
+ * The group's whole portfolio: the policies linked to it and every policy its members hold (each
+ * counted once, only those this user may see), per member and together.
+ */
+const portfolio = async (groupId: Types.ObjectId, memberIds: Types.ObjectId[]) => {
+  const policies = await tenantModels()
+    .Policy.find({ $and: [policyScope(), { $or: [{ familyGroupId: groupId }, { customerId: { $in: memberIds } }] }] })
+    .select('customerId premiumPaise premiumFrequency type status startDate endDate')
+    .lean();
+  const customerIds = [...new Map(policies.map((p) => [p.customerId.toString(), p.customerId])).values()];
+  const ids = new Set(policies.map((p) => p._id.toString()));
+  const renewals = (await RenewalService.forCustomers(customerIds)).filter((r) => ids.has(r.policyId) && r.kind === 'renewal' && isOpen(r.stage!) && r.daysLeft >= 0);
+  const figures = (own: typeof policies) => {
+    const ownIds = new Set(own.map((p) => p._id.toString()));
+    const due = renewals.filter((r) => ownIds.has(r.policyId));
+    const active = own.filter((p) => effectiveStatus(p) === 'Active');
+    return { policies: own.length, active: active.length, activePremiumPaise: active.reduce((n, p) => n + annualPremiumPaise(p), 0), upcomingRenewals: due.filter((r) => r.daysLeft <= 90).length, nextRenewal: due[0] ? { date: due[0].date, policyId: due[0].policyId, policyNumber: due[0].policyNumber } : null };
+  };
+  return { statsOf: (customerId: Types.ObjectId) => figures(policies.filter((p) => p.customerId.equals(customerId))), combined: { ...figures(policies), renewals } };
 };
 
 /**
@@ -215,11 +258,11 @@ export const exportRows = async (q: ExportFamilyGroupsQuery) => {
   const policyCount = new Map(counts.map((c) => [c._id.toString(), c.n]));
   if (q.sortBy === 'members') groups.sort((a, b) => dir * (a.members.length - b.members.length) || a.name.localeCompare(b.name));
   if (q.sortBy === 'policies') groups.sort((a, b) => dir * ((policyCount.get(a._id.toString()) ?? 0) - (policyCount.get(b._id.toString()) ?? 0)) || a.name.localeCompare(b.name));
-  const rows: unknown[][] = [['Family', 'Primary contact', 'Primary mobile', 'Secondary mobile', 'Email', 'Policies', 'Member', 'Relationship', 'Gender', 'Date of birth', 'Member mobile', 'Member email']];
+  const rows: unknown[][] = [['Family', 'Primary contact', 'Primary mobile', 'Secondary mobile', 'Email', 'Policies', 'Member', 'Relationship', 'Gender', 'Date of birth', 'Member mobile', 'Member email', 'Group code']];
   for (const g of groups) {
     const head = [g.name, g.primaryContactName ?? '', g.primaryContactMobile ?? '', g.secondaryMobile ?? '', g.email ?? '', policyCount.get(g._id.toString()) ?? 0];
-    if (!g.members.length) rows.push([...head, '', '', '', '', '', '']);
-    for (const m of g.members) rows.push([...head, m.name, m.relationship, m.gender ?? '', indiaDay(m.dateOfBirth), m.mobile ?? '', m.email ?? '']);
+    if (!g.members.length) rows.push([...head, '', '', '', '', '', '', g.code ?? '']);
+    for (const m of g.members) rows.push([...head, m.name, m.relationship, m.gender ?? '', indiaDay(m.dateOfBirth), m.mobile ?? '', m.email ?? '', g.code ?? '']);
   }
   return { rows, truncated };
 };
@@ -248,6 +291,7 @@ const linkPolicies = async (groupId: Types.ObjectId, policyIds: string[], actorI
 };
 
 export const create = async (input: FamilyGroupInput, actorId: Types.ObjectId) => {
+  assertMayTypeCode(input.code);
   const members: FamilyMember[] = [];
   for (const m of input.members ?? []) {
     await checkMember(members, m);
@@ -284,6 +328,7 @@ export const create = async (input: FamilyGroupInput, actorId: Types.ObjectId) =
 
 export const update = async (id: string, input: Partial<Omit<FamilyGroupInput, 'members'>>, actorId: Types.ObjectId) => {
   const group = await load(id);
+  if (input.code !== group.code) assertMayTypeCode(input.code);
   await ensureFamilyIndexes();
   group.set({ ...input, ...(input.name ? { nameKey: keyOf(input.name) } : {}), updatedBy: actorId });
   try {

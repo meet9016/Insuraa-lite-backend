@@ -24,7 +24,9 @@ export const FOLLOW_UP_PRIORITIES = ['Low', 'Normal', 'High'] as const;
 export interface IFollowUp {
   _id: Types.ObjectId;
   tenantId: Types.ObjectId;
-  policyId: Types.ObjectId;
+  /** The policy it is about, or (a lead, a general call) the customer: exactly one of the two. */
+  policyId?: Types.ObjectId | null;
+  customerId?: Types.ObjectId | null;
   dueAt: Date;
   type: (typeof FOLLOW_UP_TYPES)[number];
   priority: (typeof FOLLOW_UP_PRIORITIES)[number];
@@ -45,7 +47,9 @@ export interface IFollowUp {
 
 export const followUpSchema = new Schema<IFollowUp>(
   {
-    policyId: { type: Schema.Types.ObjectId, required: true, immutable: true },
+    policyId: { type: Schema.Types.ObjectId, default: null, immutable: true },
+    // Changed only by a confirmed customer merge.
+    customerId: { type: Schema.Types.ObjectId, default: null },
     dueAt: { type: Date, required: true },
     type: { type: String, enum: FOLLOW_UP_TYPES, default: 'General' },
     priority: { type: String, enum: FOLLOW_UP_PRIORITIES, default: 'Normal' },
@@ -64,6 +68,10 @@ export const followUpSchema = new Schema<IFollowUp>(
 );
 
 followUpSchema.plugin(tenantScopePlugin);
+followUpSchema.pre('validate', function () {
+  if (!this.policyId === !this.customerId) throw new Error('A follow-up is about a policy or a customer.');
+});
+followUpSchema.index({ tenantId: 1, customerId: 1, dueAt: -1 }, { partialFilterExpression: { customerId: { $type: 'objectId' } } });
 // Today / pending / overdue lists and the calendar.
 followUpSchema.index({ tenantId: 1, status: 1, dueAt: 1 });
 // A policy's follow-up history.

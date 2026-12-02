@@ -55,7 +55,7 @@ beforeEach(async () => {
 
 test('every template renders in every language: HTML + text, sample data complete, no unknown blocks', () => {
   const all = m.prev.listTemplates();
-  assert.equal(all.length, 23);
+  assert.equal(all.length, 24);
   for (const t of all) {
     for (const lang of t.languages) {
       const r = m.prev.preview(t.name, lang, 'https://cdn.example/email-assets')!;
@@ -73,7 +73,7 @@ test('every template renders in every language: HTML + text, sample data complet
 
 test('each template has its own subject and a distinct look (hero/tone combination)', () => {
   const subjects = new Set(m.prev.listTemplates().map((t) => m.prev.preview(t.name, 'en', '')!.subject));
-  assert.equal(subjects.size, 23);
+  assert.equal(subjects.size, 24);
 });
 
 test('dynamic values are escaped; unsafe links are dropped, never rendered', () => {

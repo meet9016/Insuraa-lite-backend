@@ -33,6 +33,7 @@ import { ICustomer } from './customer.model.js';
 import { CreateCustomerInput, UpdateCustomerInput, ListCustomersQuery } from './customer.validation.js';
 import { assertCustomerAccess, customerScope, newOwner, ownsCustomer } from './customerAccess.js';
 import { findDuplicates } from './customerMatch.js';
+import { ensureCodes } from '../codes/codes.js';
 import { findAgentEntry } from '../agents/agent.directory.js';
 import * as CustomerLinkService from '../../platform/customerAccounts/customerLink.service.js';
 import * as CustomerInvitationService from '../../platform/customerAccounts/customerInvitation.service.js';
@@ -86,12 +87,13 @@ export const create = async (rawInput: CreateCustomerInput, userId: Types.Object
 };
 
 export const list = async (q: ListCustomersQuery) => {
+  await ensureCodes();
   const { Customer } = tenantModels();
   const filter: Record<string, unknown> = { ...(await customerScope()) };
   if (q.status) filter.status = q.status;
   if (q.search) {
     const rx = new RegExp(escapeRegex(q.search.trim()), 'i');
-    filter.$or = [{ name: rx }, { email: rx }, { phone: rx }];
+    filter.$or = [{ name: rx }, { email: rx }, { phone: rx }, { code: rx }];
   }
 
   const skip = (q.page - 1) * q.limit;
@@ -165,8 +167,12 @@ export const remove = async (id: string): Promise<void> => {
   await CustomerLinkService.revokeForCustomer(deleted.tenantId, deleted._id, 'CUSTOMER_DELETED', { kind: 'system' });
   await CustomerInvitationService.revokePendingFor({ tenantId: deleted.tenantId, customerId: deleted._id });
   // Their document vault: soft-deleted (files purged after the retention period), every share revoked.
-  const { VaultDocument, DocumentGrant } = tenantModels();
+  const { VaultDocument, DocumentGrant, CustomerNote, CustomerFile, FollowUp } = tenantModels();
   const now = new Date();
+  await FollowUp.deleteMany({ customerId: deleted._id });
+  // Notes and agency files: hidden at once; the files are purged after the same retention period.
+  await CustomerNote.updateMany({ customerId: deleted._id, deletedAt: null }, { $set: { deletedAt: now } });
+  await CustomerFile.updateMany({ customerId: deleted._id, deletedAt: null }, { $set: { deletedAt: now, purgeAfter: new Date(now.getTime() + env.VAULT_DELETE_RETENTION_DAYS * 86_400_000) } });
   await VaultDocument.updateMany({ ownerCustomerId: deleted._id, status: 'active' }, { $set: { status: 'deleted', deletedAt: now, purgeAfter: new Date(now.getTime() + env.VAULT_DELETE_RETENTION_DAYS * 86_400_000) } });
   await DocumentGrant.updateMany({ ownerCustomerId: deleted._id, status: 'active' }, { $set: { status: 'revoked', revokedAt: now, revokedBy: { kind: 'system', name: 'Customer deleted' } } });
 };
@@ -191,7 +197,7 @@ export const merge = async (id: string, intoId: string, actorId: Types.ObjectId)
   assertId(id);
   assertId(intoId);
   if (id === intoId) throw ApiError.badRequest('Choose two different customers.');
-  const { Customer, Policy, Claim, FamilyGroup, PortalLink } = tenantModels();
+  const { Customer, Policy, Claim, FamilyGroup, PortalLink, CustomerNote, CustomerFile, FollowUp } = tenantModels();
   const [from, into] = await Promise.all([Customer.findById(id), Customer.findById(intoId)]);
   if (!from || !into) throw ApiError.notFound('Customer not found');
   const tenantId = getTenantId()!;
@@ -217,6 +223,10 @@ export const merge = async (id: string, intoId: string, actorId: Types.ObjectId)
     await g.save();
   }
   await PortalLink.updateMany({ customerId: fromId }, { $set: { customerId: into._id } });
+  // Notes and agency files go with the person (a file keeps its place in the store: storageKey).
+  await FollowUp.updateMany({ customerId: fromId }, { $set: { customerId: into._id } }, { timestamps: false });
+  await CustomerNote.updateMany({ customerId: fromId }, { $set: { customerId: into._id } }, { timestamps: false });
+  await CustomerFile.updateMany({ customerId: fromId }, { $set: { customerId: into._id } }, { timestamps: false });
   for (const k of ['email', 'dateOfBirth', 'gender', 'notes'] as const) if (!into.get(k) && from.get(k)) into.set(k, from.get(k));
   if (!into.address?.street && from.address?.street) into.address = from.address;
   if ((parseMobile(into.phone)?.digits ?? null) === null && parseMobile(from.phone)?.digits) into.phone = from.phone;

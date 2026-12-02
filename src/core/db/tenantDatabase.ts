@@ -20,7 +20,7 @@ import { modelsFor, TENANT_MODEL_NAMES } from './tenantModels.js';
  *   2  customer email optional: the unique email index only covers customers with an email
  *      (upgradeTenantDatabase replaces the old index once)
  */
-export const TENANT_SCHEMA_VERSION = 5;
+export const TENANT_SCHEMA_VERSION = 7;
 export const META_COLLECTION = '_system.meta';
 const META_ID = 'tenant';
 
@@ -108,6 +108,9 @@ export const initializeTenantDatabase = async (
  *      requests, claim assistance, notifications) and their indexes.
  *   5: review drafts of policy readings, commission payments and allocations, and their indexes
  *      (the unique indexes are what stop duplicate financial records).
+ *   6: code counters, customer notes, agency files and renewal records, and the indexes of the
+ *      customer and group codes (the codes themselves: tenant/codes/codes.ts ensureCodes).
+ *   7: premium receipts, and the index of follow-ups that are about a customer, not a policy.
  */
 export const upgradeTenantDatabase = async (conn: Connection, meta: TenantMeta): Promise<void> => {
   const done = new Set((meta.migrations ?? []).map((m) => m.version));
@@ -166,6 +169,35 @@ export const upgradeTenantDatabase = async (conn: Connection, meta: TenantMeta):
       await record(5);
     } catch (error) {
       console.error(`Tenant database upgrade to version 5 failed for tenant ${meta.tenantId}; it is retried on the next connection. ${(error as Error)?.message ?? ''}`);
+    }
+  }
+  if (!done.has(6)) {
+    try {
+      const models = modelsFor(conn);
+      for (const name of ['Counter', 'CustomerNote', 'CustomerFile', 'RenewalRecord'] as const) {
+        await models[name].createCollection().catch((e: { codeName?: string }) => {
+          if (e?.codeName !== 'NamespaceExists') throw e;
+        });
+        await models[name].createIndexes();
+      }
+      await models.Customer.createIndexes();
+      await models.FamilyGroup.createIndexes();
+      await record(6);
+    } catch (error) {
+      console.error(`Tenant database upgrade to version 6 failed for tenant ${meta.tenantId}; it is retried on the next connection. ${(error as Error)?.message ?? ''}`);
+    }
+  }
+  if (!done.has(7)) {
+    try {
+      const models = modelsFor(conn);
+      await models.PremiumReceipt.createCollection().catch((e: { codeName?: string }) => {
+        if (e?.codeName !== 'NamespaceExists') throw e;
+      });
+      await models.PremiumReceipt.createIndexes();
+      await models.FollowUp.createIndexes();
+      await record(7);
+    } catch (error) {
+      console.error(`Tenant database upgrade to version 7 failed for tenant ${meta.tenantId}; it is retried on the next connection. ${(error as Error)?.message ?? ''}`);
     }
   }
 };

@@ -5,7 +5,8 @@ import { z } from 'zod';
 import { objectId } from '../../../core/validation/common.js';
 import { mobileOrMasked as mobile, notFutureDate as pastDate } from '../../../core/validation/fields.js';
 import { GENDERS } from '../policies/policy.model.js';
-import { RELATIONSHIPS } from './familyGroup.model.js';
+import { CODE_PATTERN } from '../codes/codes.js';
+import { GROUP_TYPES, RELATIONSHIPS } from './familyGroup.model.js';
 
 const text = (max: number) => z.string().trim().max(max);
 const email = z.string().trim().email('Enter a valid email').max(120);
@@ -31,6 +32,9 @@ const groupFields = {
   email: email.or(z.literal('')).optional(),
   address: text(300).optional(),
   description: text(1000).optional(),
+  groupType: z.enum(GROUP_TYPES).optional(),
+  /** Left out: the next code is given automatically. */
+  code: text(20).toUpperCase().regex(CODE_PATTERN, 'Use 2 to 20 letters, digits or dashes').optional(),
 };
 
 export const createFamilyGroupSchema = z

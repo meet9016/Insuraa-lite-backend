@@ -73,6 +73,7 @@ const formFields = {
   intermediary: optional(z.object({ name: optional(z.string().trim().max(120)), code: optional(z.string().trim().max(60)), phone: optional(z.string().trim().max(30)) }).strict()),
   tpaName: optional(z.string().trim().max(120)),
   imdName: optional(z.string().trim().max(120)),
+  payInInstalments: z.boolean().optional(),
   referenceBy: optional(z.string().trim().max(120)),
   commissionPercent: optional(z.number().min(0).max(100)),
   customerPaymentMode: optional(z.enum(CUSTOMER_PAYMENT_MODES)),

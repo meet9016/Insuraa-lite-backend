@@ -12,7 +12,7 @@ const notes = z.string().trim().max(1000);
 const type = z.enum(FOLLOW_UP_TYPES);
 const priority = z.enum(FOLLOW_UP_PRIORITIES);
 
-export const createFollowUpSchema = z.object({ policyId: objectId, date, time, type: type.optional(), priority: priority.optional(), notes: notes.optional() }).strict();
+export const createFollowUpSchema = z.object({ policyId: objectId.optional(), customerId: objectId.optional(), date, time, type: type.optional(), priority: priority.optional(), notes: notes.optional() }).strict().refine((v) => !!v.policyId !== !!v.customerId, 'Choose the policy or the customer it is about.');
 export const rescheduleFollowUpSchema = z.object({ date, time, notes: notes.optional() }).strict();
 export const closeFollowUpSchema = z.object({ outcome: notes.optional() }).strict();
 /** Notes, type and priority of a pending follow-up (its date is changed by rescheduling). */
@@ -36,6 +36,8 @@ export const listFollowUpsQuerySchema = z.object({
   sortDir: z.enum(['asc', 'desc']).default('asc'),
   search: z.string().trim().max(100).optional(),
   policyId: objectId.optional(),
+  /** Follow-ups about the customer themselves, not about one of their policies. */
+  customerId: objectId.optional(),
   type: type.optional(),
   priority: priority.optional(),
   from: date.optional(),

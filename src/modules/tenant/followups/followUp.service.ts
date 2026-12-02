@@ -10,6 +10,8 @@
  *   and creates a new Pending one linked to it. Completed, Cancelled and Rescheduled are final.
  * - Overdue = Pending and past its time (computed, never stored). The lists never overlap:
  *   Overdue (time passed), Today (later today), Pending (tomorrow on); see followUp.validation.ts.
+ * - A follow-up can be about a customer without a policy (a lead). Staff see all of them; an agent those
+ *   of customers they own, and the ones they made for a customer they can still see.
  * - The creator is always the signed-in member (an agent who schedules one is its creator).
  */
 import { Types } from 'mongoose';
@@ -19,6 +21,9 @@ import { attachUsers } from '../../../core/db/creators.js';
 import { escapeRegex } from '../../../core/validation/common.js';
 import { assertObjectId, accessiblePolicyIds, findAccessiblePolicy } from '../policies/policyAccess.js';
 import { agentRefs } from '../agents/agent.directory.js';
+import { getContext } from '../../../core/context/requestContext.js';
+import { scopeAgentIds } from '../policies/policyAccess.js';
+import { accessibleCustomerIds, assertCustomerAccess } from '../customers/customerAccess.js';
 import { IFollowUp } from './followUp.model.js';
 import { CloseFollowUpInput, CreateFollowUpInput, ListFollowUpsQuery, RescheduleFollowUpInput } from './followUp.validation.js';
 
@@ -41,17 +46,25 @@ export const indiaToday = (now = new Date()) => {
 
 export const effectiveStatus = (f: Pick<IFollowUp, 'status' | 'dueAt'>, now = new Date()) => (f.status === 'Pending' && f.dueAt.getTime() < now.getTime() ? 'Overdue' : f.status);
 
-const assertFuture = (dueAt: Date) => {
+export const assertFuture = (dueAt: Date) => {
   // A minute of slack for the time it takes to submit the form.
   if (dueAt.getTime() < Date.now() - 60_000) throw ApiError.badRequest('Choose a date and time in the future.', 'FOLLOW_UP_IN_PAST');
+};
+
+/** Filter of the follow-ups the member may see: {} for staff. */
+export const followUpScope = async (): Promise<Record<string, unknown>> => {
+  const agents = scopeAgentIds();
+  if (!agents) return {};
+  const [policyIds, owned, visible] = await Promise.all([accessiblePolicyIds(), tenantModels().Customer.distinct('_id', { ownerAgentId: { $in: agents } }), accessibleCustomerIds()]);
+  return { $or: [{ policyId: { $in: policyIds } }, { policyId: null, customerId: { $in: owned } }, { policyId: null, customerId: { $in: visible }, createdBy: getContext()?.userId }] };
 };
 
 /** Policy number, insured name and current agent of each row. */
 const present = async (rows: IFollowUp[]) => {
   const { Policy, Customer } = tenantModels();
-  const policies = await Policy.find({ _id: { $in: rows.map((r) => r.policyId) } }).select('policyNumber type insurer customerId agentId endDate').lean();
+  const policies = await Policy.find({ _id: { $in: rows.map((r) => r.policyId).filter((x): x is Types.ObjectId => !!x) } }).select('policyNumber type insurer customerId agentId endDate').lean();
   const [customers, agents, withUsers] = await Promise.all([
-    Customer.find({ _id: { $in: policies.map((p) => p.customerId) } }).select('name phone').lean(),
+    Customer.find({ _id: { $in: [...policies.map((p) => p.customerId), ...rows.map((r) => r.customerId).filter((x): x is Types.ObjectId => !!x)] } }).select('name phone').lean(),
     agentRefs(policies.map((p) => p.agentId)),
     attachUsers(rows.map((r) => ({ ...r })), ['createdBy', 'closedBy']),
   ]);
@@ -63,17 +76,14 @@ const present = async (rows: IFollowUp[]) => {
     ])
   );
   const now = new Date();
-  return withUsers.map((r) => ({ ...r, effectiveStatus: effectiveStatus(r as IFollowUp, now), policy: policyById.get(r.policyId.toString()) ?? null }));
+  return withUsers.map((r) => ({ ...r, effectiveStatus: effectiveStatus(r as IFollowUp, now), policy: (r.policyId && policyById.get(r.policyId.toString())) || null, customer: r.customerId ? { _id: r.customerId, ...(customerById.get(r.customerId.toString()) ?? { name: '', phone: '' }) } : null }));
 };
 
 /** The follow-up as a document, if its policy is one the member can see; else 404. */
 const loadScoped = async (id: string) => {
   assertObjectId(id, 'follow-up');
-  const followUp = await tenantModels().FollowUp.findById(id);
+  const followUp = await tenantModels().FollowUp.findOne({ $and: [{ _id: new Types.ObjectId(id) }, await followUpScope()] });
   if (!followUp) throw ApiError.notFound('Follow-up not found');
-  await findAccessiblePolicy(followUp.policyId.toString(), '_id').catch(() => {
-    throw ApiError.notFound('Follow-up not found');
-  });
   return followUp;
 };
 
@@ -82,12 +92,17 @@ const assertPending = (f: IFollowUp) => {
 };
 
 export const create = async (input: CreateFollowUpInput, actorId: Types.ObjectId) => {
-  const policy = await findAccessiblePolicy(input.policyId, '_id status');
-  if (policy.status === 'Cancelled') throw ApiError.badRequest('Cancelled policies cannot get follow-ups.', 'POLICY_CLOSED');
+  const policy = input.policyId ? await findAccessiblePolicy(input.policyId, '_id status') : null;
+  if (!policy) {
+    await assertCustomerAccess(input.customerId!);
+    if (!(await tenantModels().Customer.exists({ _id: new Types.ObjectId(input.customerId!) }))) throw ApiError.notFound('Customer not found');
+  }
+  if (policy?.status === 'Cancelled') throw ApiError.badRequest('Cancelled policies cannot get follow-ups.', 'POLICY_CLOSED');
   const dueAt = indiaTime(input.date, input.time);
   assertFuture(dueAt);
   const doc = await tenantModels().FollowUp.create({
-    policyId: policy._id,
+    policyId: policy?._id ?? null,
+    customerId: policy ? null : new Types.ObjectId(input.customerId!),
     dueAt,
     type: input.type ?? 'General',
     priority: input.priority ?? 'Normal',
@@ -146,6 +161,7 @@ export const reschedule = async (id: string, input: RescheduleFollowUpInput, act
   const now = new Date();
   const next = await FollowUp.create({
     policyId: old.policyId,
+    customerId: old.customerId,
     dueAt,
     type: old.type ?? 'General',
     priority: old.priority ?? 'Normal',
@@ -180,9 +196,8 @@ const pendingWindow = (view: 'today' | 'pending' | 'overdue', now: Date): Record
 /** Today / upcoming (pending, tomorrow on) / overdue counts in the member's scope. */
 export const followUpCounts = async (now = new Date()) => {
   const { FollowUp } = tenantModels();
-  const allowed = await accessiblePolicyIds();
-  const scope = allowed ? { policyId: { $in: allowed } } : {};
-  const [today, upcoming, overdue] = await Promise.all((['today', 'pending', 'overdue'] as const).map((v) => FollowUp.countDocuments({ ...scope, ...pendingWindow(v, now) })));
+  const scope = await followUpScope();
+  const [today, upcoming, overdue] = await Promise.all((['today', 'pending', 'overdue'] as const).map((v) => FollowUp.countDocuments({ $and: [scope, pendingWindow(v, now)] })));
   return { today, upcoming, overdue };
 };
 
@@ -192,9 +207,11 @@ export const followUpCounts = async (now = new Date()) => {
  */
 export const list = async (q: ListFollowUpsQuery) => {
   const { FollowUp, Policy, Customer } = tenantModels();
-  const and: Record<string, unknown>[] = [];
-  const allowed = await accessiblePolicyIds();
-  if (allowed) and.push({ policyId: { $in: allowed } });
+  const and: Record<string, unknown>[] = [await followUpScope()];
+  if (q.customerId) {
+    await assertCustomerAccess(q.customerId);
+    and.push({ customerId: new Types.ObjectId(q.customerId) });
+  }
   if (q.policyId) {
     await findAccessiblePolicy(q.policyId, '_id');
     and.push({ policyId: new Types.ObjectId(q.policyId) });
@@ -213,7 +230,7 @@ export const list = async (q: ListFollowUpsQuery) => {
     const rx = new RegExp(escapeRegex(q.search.trim()), 'i');
     const customers = await Customer.find({ name: rx }).select('_id').limit(200).lean();
     const policies = await Policy.find({ $or: [{ policyNumber: rx }, ...(customers.length ? [{ customerId: { $in: customers.map((c) => c._id) } }] : [])] }).select('_id').limit(500).lean();
-    and.push({ $or: [{ notes: rx }, { policyId: { $in: policies.map((p) => p._id) } }] });
+    and.push({ $or: [{ notes: rx }, { policyId: { $in: policies.map((p) => p._id) } }, { customerId: { $in: customers.map((c) => c._id) } }] });
   }
   const filter = and.length ? { $and: and } : {};
   // Pending lists soonest first; history views newest first.
@@ -243,9 +260,8 @@ export const calendar = async (month: string) => {
   const [y, m] = month.split('-').map(Number);
   const start = new Date(`${month}-01T00:00:00${IST}`);
   const end = new Date(`${m === 12 ? y + 1 : y}-${String(m === 12 ? 1 : m + 1).padStart(2, '0')}-01T00:00:00${IST}`);
-  const allowed = await accessiblePolicyIds();
   const rows = await tenantModels()
-    .FollowUp.find({ dueAt: { $gte: start, $lt: end }, status: { $ne: 'Rescheduled' }, ...(allowed ? { policyId: { $in: allowed } } : {}) })
+    .FollowUp.find({ $and: [{ dueAt: { $gte: start, $lt: end }, status: { $ne: 'Rescheduled' } }, await followUpScope()] })
     .select('-history')
     .sort({ dueAt: 1 })
     .limit(500)

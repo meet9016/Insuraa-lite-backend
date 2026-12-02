@@ -17,6 +17,9 @@ import { ApiResponse } from '../core/http/apiResponse.js';
 import { requirePlatform, requirePlatformTeam } from '../core/middlewares/authenticate.middleware.js';
 import { tenantContext } from '../core/middlewares/tenantContext.middleware.js';
 import { authRoutes, platformAuthRoutes } from '../modules/auth/auth.routes.js';
+import { customer360Routes } from '../modules/tenant/customers/customer360.routes.js';
+import { premiumReceiptRoutes } from '../modules/tenant/premiumReceipts/premiumReceipt.routes.js';
+import { renewalRoutes } from '../modules/tenant/renewals/renewal.routes.js';
 import { customerRoutes } from '../modules/tenant/customers/customer.routes.js';
 import { teamRoutes } from '../modules/tenant/team/team.routes.js';
 import { staffRoutes } from '../modules/tenant/staff/staff.routes.js';
@@ -72,6 +75,8 @@ app.use(tenantContext());
 // Customer app access (invite / revoke) for a customer record; before the customer CRUD routes.
 app.use('/customers', customerAppAccessRoutes);
 app.use('/customers', customerRoutes);
+// Customer 360: activity, notes, agency files and the customer's group.
+app.use('/customers', customer360Routes);
 app.use('/policies', policyRoutes);
 app.use('/claims', claimRoutes);
 app.use('/staff', staffRoutes);
@@ -89,6 +94,9 @@ app.use('/insurance-types', insuranceTypeRoutes);
 app.use('/agents', agentRoutes);
 app.use('/follow-ups', followUpRoutes);
 app.use('/family-groups', familyGroupRoutes);
+// Premium calendar and renewal work.
+app.use('/renewals', renewalRoutes);
+app.use('/premium-receipts', premiumReceiptRoutes);
 app.use('/commissions', commissionRoutes);
 // Insuraa Customer app work for staff: document requests, shared documents, customer requests, claim assistance.
 app.use('/', customerWorkRoutes);

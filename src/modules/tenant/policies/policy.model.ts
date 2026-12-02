@@ -71,6 +71,8 @@ export interface HistoryEntry {
   action: string;
   from?: string | null;
   to?: string | null;
+  /** 'updated': what each changed field was and became, as text. */
+  changes?: { field: string; from?: string | null; to?: string | null }[];
 }
 
 export interface IPolicy {
@@ -117,6 +119,8 @@ export interface IPolicy {
   imdName?: string | null;
   agentId?: Types.ObjectId | null;
   familyGroupId?: Types.ObjectId | null;
+  /** Not Life: the total premium is paid in instalments, by premiumFrequency (set by the user, never assumed). */
+  payInInstalments?: boolean;
   referenceBy?: string | null;
   commissionPercent?: number | null;
   details?: Record<string, string | number> | null;
@@ -136,6 +140,10 @@ export const historyEntrySchema = new Schema<HistoryEntry>(
     action: { type: String, required: true, maxlength: 40 },
     from: { type: String, default: null },
     to: { type: String, default: null },
+    changes: {
+      type: [{ field: { type: String, required: true, maxlength: 60 }, from: { type: String, default: null }, to: { type: String, default: null }, _id: false }],
+      default: undefined,
+    },
   },
   { _id: false }
 );
@@ -197,6 +205,7 @@ export const policySchema = new Schema<IPolicy>(
     imdName: { type: String, trim: true, maxlength: 120, default: null },
     agentId: { type: Schema.Types.ObjectId, default: null },
     familyGroupId: { type: Schema.Types.ObjectId, default: null },
+    payInInstalments: { type: Boolean, default: false },
     referenceBy: { type: String, trim: true, maxlength: 120, default: null },
     commissionPercent: { type: Number, min: 0, max: 100, default: null },
     details: { type: Schema.Types.Mixed, default: null },

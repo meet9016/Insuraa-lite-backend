@@ -21,6 +21,11 @@ import { commissionSchema, ICommission } from '../../modules/tenant/commissions/
 import { commissionAllocationSchema, commissionPaymentSchema, ICommissionAllocation, ICommissionPayment } from '../../modules/tenant/commissions/commissionPayment.model.js';
 import { portalLinkSchema, IPortalLink } from '../../modules/tenant/portal/portalLink.model.js';
 import { vaultDocumentSchema, IVaultDocument, documentGrantSchema, IDocumentGrant, documentRequestSchema, IDocumentRequest, documentActivitySchema, IDocumentActivity } from '../../modules/tenant/vault/vault.models.js';
+import { counterSchema, ICounter } from '../../modules/tenant/codes/counter.model.js';
+import { customerNoteSchema, ICustomerNote } from '../../modules/tenant/customerNotes/customerNote.model.js';
+import { customerFileSchema, ICustomerFile } from '../../modules/tenant/customerFiles/customerFile.model.js';
+import { premiumReceiptSchema, IPremiumReceipt } from '../../modules/tenant/premiumReceipts/premiumReceipt.model.js';
+import { renewalRecordSchema, IRenewalRecord } from '../../modules/tenant/renewals/renewal.model.js';
 import { extractionDraftSchema, IExtractionDraft } from '../../modules/tenant/extractions/extractionDraft.model.js';
 import { customerRequestSchema, ICustomerRequest, claimAssistanceSchema, IClaimAssistanceRequest, customerNotificationSchema, ICustomerNotification } from '../../modules/tenant/customerRequests/customerRequests.models.js';
 
@@ -46,6 +51,12 @@ export interface TenantModels {
   CustomerRequest: Model<ICustomerRequest>;
   ClaimAssistanceRequest: Model<IClaimAssistanceRequest>;
   CustomerNotification: Model<ICustomerNotification>;
+  // Customer 360 and the premium calendar
+  Counter: Model<ICounter>;
+  CustomerNote: Model<ICustomerNote>;
+  CustomerFile: Model<ICustomerFile>;
+  RenewalRecord: Model<IRenewalRecord>;
+  PremiumReceipt: Model<IPremiumReceipt>;
 }
 
 /** Model name -> schema. Collection names follow Mongoose defaults (customers, staffprofiles, ...). */
@@ -70,6 +81,11 @@ const SCHEMAS = {
   CustomerRequest: customerRequestSchema,
   ClaimAssistanceRequest: claimAssistanceSchema,
   CustomerNotification: customerNotificationSchema,
+  Counter: counterSchema,
+  CustomerNote: customerNoteSchema,
+  CustomerFile: customerFileSchema,
+  RenewalRecord: renewalRecordSchema,
+  PremiumReceipt: premiumReceiptSchema,
 } as const;
 
 export const TENANT_MODEL_NAMES = Object.keys(SCHEMAS) as (keyof TenantModels)[];
@@ -102,6 +118,11 @@ export const modelsFor = (connection: Connection): TenantModels => {
     CustomerRequest: build('CustomerRequest'),
     ClaimAssistanceRequest: build('ClaimAssistanceRequest'),
     CustomerNotification: build('CustomerNotification'),
+    Counter: build('Counter'),
+    CustomerNote: build('CustomerNote'),
+    CustomerFile: build('CustomerFile'),
+    RenewalRecord: build('RenewalRecord'),
+    PremiumReceipt: build('PremiumReceipt'),
   };
   cache.set(connection, models);
   return models;

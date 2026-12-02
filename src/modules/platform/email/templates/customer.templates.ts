@@ -304,6 +304,53 @@ export const customerTemplates = defineTemplates({
     }),
   }),
 
+  renewal_reminder: customer({
+    description: 'An agency reminds its customer that a policy is due for renewal (sent only when a member asks).',
+    required: ['name', 'agencyName', 'insuranceType', 'dueOn'],
+    sample: { language: 'en', name: 'Rohan Mehta', agencyName: 'Shree Insurance Services', insuranceType: 'Health Insurance', dueOn: '25 Dec 2026' },
+    words: {
+      en: (d) => ({
+        ...COMMON.en,
+        subject: `Your ${d('insuranceType')} policy is due for renewal on ${d('dueOn')}`,
+        preheader: `A reminder from ${d('agencyName')}.`,
+        title: 'Your policy is due for renewal',
+        intro: `Hello ${firstName(d('name'))}, this is a reminder from ${d('agencyName')} about your insurance policy.`,
+        type: 'Insurance',
+        due: 'Renewal date',
+        nextT: 'What to do next',
+        next: `Contact ${d('agencyName')} to renew before this date and keep your cover without a break. If you have already renewed, you can ignore this email.`,
+      }),
+      hi: (d) => ({
+        ...COMMON.hi,
+        subject: `आपकी ${d('insuranceType')} पॉलिसी का नवीनीकरण ${d('dueOn')} को है`,
+        preheader: `${d('agencyName')} की ओर से एक रिमाइंडर।`,
+        title: 'आपकी पॉलिसी का नवीनीकरण होना है',
+        intro: `नमस्ते ${firstName(d('name'))}, यह आपकी बीमा पॉलिसी के बारे में ${d('agencyName')} की ओर से एक रिमाइंडर है।`,
+        type: 'बीमा',
+        due: 'नवीनीकरण की तारीख',
+        nextT: 'आगे क्या करें',
+        next: `अपना बीमा कवर बिना रुकावट जारी रखने के लिए इस तारीख से पहले ${d('agencyName')} से संपर्क करें। यदि आप नवीनीकरण करा चुके हैं, तो इस ईमेल को अनदेखा करें।`,
+      }),
+      gu: (d) => ({
+        ...COMMON.gu,
+        subject: `તમારી ${d('insuranceType')} પૉલિસીનું રિન્યૂઅલ ${d('dueOn')} ના રોજ છે`,
+        preheader: `${d('agencyName')} તરફથી એક રિમાઇન્ડર.`,
+        title: 'તમારી પૉલિસી રિન્યૂ કરવાની છે',
+        intro: `નમસ્તે ${firstName(d('name'))}, આ તમારી વીમા પૉલિસી વિશે ${d('agencyName')} તરફથી એક રિમાઇન્ડર છે.`,
+        type: 'વીમો',
+        due: 'રિન્યૂઅલની તારીખ',
+        nextT: 'હવે શું કરવું',
+        next: `તમારું વીમા કવર ચાલુ રાખવા માટે આ તારીખ પહેલાં ${d('agencyName')} નો સંપર્ક કરો. જો તમે રિન્યૂ કરાવી લીધું હોય, તો આ ઈમેલ અવગણો.`,
+      }),
+    },
+    build: (d, w) => ({
+      subject: w.subject,
+      preheader: w.preheader,
+      hero: { surface: 'white', tone: 'brand', align: 'center', title: w.title, intro: [w.intro], blocks: [{ type: 'details', rows: [[w.type, d('insuranceType')], [w.due, d('dueOn')]] }] },
+      sections: [{ title: w.nextT, blocks: [{ type: 'paragraph', text: w.next }] }],
+    }),
+  }),
+
   customer_account_activated: customer({
     description: 'Welcome after a customer created their account from an invitation.',
     required: ['name', 'agencyName'],

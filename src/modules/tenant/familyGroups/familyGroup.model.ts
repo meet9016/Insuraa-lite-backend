@@ -21,6 +21,10 @@ import { Schema, Types } from 'mongoose';
 import { tenantScopePlugin } from '../../../core/db/tenantScope.plugin.js';
 import { normalizeName, parseEmail, parseMobile } from '../../../core/validation/contact.js';
 import { GENDERS } from '../policies/policy.model.js';
+import { withAutoCode } from '../codes/codes.js';
+
+/** What ties the members together. Groups made before this field are families. */
+export const GROUP_TYPES = ['Family', 'Household', 'Business', 'Other'] as const;
 
 /** Relationship to the household's primary member. Spouse is kept for records made before Husband / Wife. */
 export const RELATIONSHIPS = [
@@ -43,6 +47,9 @@ export interface FamilyMember {
 export interface IFamilyGroup {
   _id: Types.ObjectId;
   tenantId: Types.ObjectId;
+  /** Group code shown to people (GRP-1001, or typed by staff); unique in the organization. */
+  code?: string;
+  groupType?: (typeof GROUP_TYPES)[number];
   name: string;
   nameKey: string;
   primaryContactName?: string | null;
@@ -80,6 +87,7 @@ export const familyGroupSchema = new Schema<IFamilyGroup>(
   {
     name: { type: String, required: true, trim: true, maxlength: 120 },
     nameKey: { type: String, required: true, maxlength: 120 },
+    groupType: { type: String, enum: GROUP_TYPES, default: 'Family' },
     primaryContactName: { type: String, trim: true, maxlength: 120, default: null },
     primaryContactMobile: { type: String, trim: true, maxlength: 20, default: null },
     secondaryMobile: { type: String, trim: true, maxlength: 20, default: null },
@@ -100,6 +108,7 @@ export const familyGroupSchema = new Schema<IFamilyGroup>(
 );
 
 familyGroupSchema.plugin(tenantScopePlugin);
+withAutoCode(familyGroupSchema, 'group');
 
 /** Recomputes the matching keys from the household's contact details and members. */
 export const familyKeys = (g: Pick<IFamilyGroup, 'primaryContactMobile' | 'secondaryMobile' | 'email' | 'members'>) => {

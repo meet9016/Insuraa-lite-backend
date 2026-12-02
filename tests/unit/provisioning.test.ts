@@ -213,11 +213,16 @@ test('resume after interruption adopts the project the earlier attempt created',
   // The first attempt created the Atlas project but crashed before saving its id.
   mock.inject({ op: 'createProject', status: 503 });
   const w = new m.ProvisioningWorker(1000);
+  // A retry delay longer than the tick: with 50 ms, the same tick could take the job again before the checks below.
+  const retryBase = m.env.PROVISIONING_RETRY_BASE_MS;
+  (m.env as { PROVISIONING_RETRY_BASE_MS: number }).PROVISIONING_RETRY_BASE_MS = 60_000;
   await w.tick(); // createProject fails with 503 -> retry scheduled
+  (m.env as { PROVISIONING_RETRY_BASE_MS: number }).PROVISIONING_RETRY_BASE_MS = retryBase;
   const after1 = await m.ProvisioningJob.findById(job._id).lean();
   assert.equal(after1!.status, 'PENDING');
   assert.equal(after1!.attempts, 1);
   assert.equal(after1!.errorCode, 'ATLAS_UNAVAILABLE');
+  await m.ProvisioningJob.updateOne({ _id: job._id }, { $set: { nextRetryAt: new Date() } });
   await drain([w], [t._id]);
   assert.equal(await m.AtlasProject.countDocuments({ tenantId: t._id }), 1);
   assert.equal((await m.Tenant.findById(t._id).lean())!.infra.status, 'READY');

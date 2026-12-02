@@ -37,7 +37,8 @@ import { CatalogInsurer } from '../../platform/masters/masters.model.js';
 import { ensurePolicyTypeCodes, resolveTypeCode } from './policyTypes.js';
 import { PolicyFilters } from './policy.validation.js';
 import { assertObjectId, currentAgentId, policyScope } from './policyAccess.js';
-import { assertCustomerAccess } from '../customers/customerAccess.js';
+import { assertCustomerAccess, familyScope } from '../customers/customerAccess.js';
+import { ensureCodes } from '../codes/codes.js';
 import { agentRefs, findAgentEntry } from '../agents/agent.directory.js';
 import * as AuditService from '../../platform/audit/audit.service.js';
 
@@ -296,8 +297,11 @@ export const buildFilter = async (q: PolicyFilters): Promise<Record<string, unkn
   if (q.search) {
     const rx = new RegExp(escapeRegex(q.search.trim()), 'i');
     // Also the customer's name (My Policies searches by insured name too).
-    const named = await Customer.find({ name: rx }).select('_id').limit(200).lean();
-    and.push({ $or: [{ policyNumber: rx }, { insurer: rx }, { planName: rx }, { 'insuredPersons.name': rx }, ...(named.length ? [{ customerId: { $in: named.map((c) => c._id) } }] : [])] });
+    const named = await Customer.find({ $or: [{ name: rx }, { code: rx }] }).select('_id').limit(200).lean();
+    // ... and the group code of the policy or of its customer.
+    const groups = await tenantModels().FamilyGroup.find({ ...familyScope(), code: rx }).select('members.customerId').limit(200).lean();
+    const inGroups = groups.flatMap((g) => g.members.map((m) => m.customerId)).filter((x): x is Types.ObjectId => !!x);
+    and.push({ $or: [{ policyNumber: rx }, { insurer: rx }, { planName: rx }, { 'insuredPersons.name': rx }, ...(groups.length ? [{ familyGroupId: { $in: groups.map((g) => g._id) } }, { customerId: { $in: inGroups } }] : []), ...(named.length ? [{ customerId: { $in: named.map((c) => c._id) } }] : [])] });
   }
   const used = and.filter((c) => Object.keys(c).length);
   return used.length ? { $and: used } : {};
@@ -310,12 +314,12 @@ const decorate = async <T extends Row>(rows: T[]) => {
   const { Customer, FamilyGroup } = tenantModels();
   const groupIds = rows.map((r) => r.familyGroupId).filter((g): g is Types.ObjectId => !!g);
   const [customers, agents, groups] = await Promise.all([
-    Customer.find({ _id: { $in: rows.map((r) => r.customerId) } }).select('name email phone').lean(),
+    Customer.find({ _id: { $in: rows.map((r) => r.customerId) } }).select('name code email phone').lean(),
     agentRefs(rows.map((r) => r.agentId)),
-    groupIds.length ? FamilyGroup.find({ _id: { $in: groupIds } }).select('name').lean() : Promise.resolve([]),
+    groupIds.length ? FamilyGroup.find({ _id: { $in: groupIds } }).select('name code').lean() : Promise.resolve([]),
   ]);
-  const byId = new Map(customers.map((c) => [c._id.toString(), { _id: c._id, name: c.name, email: c.email, phone: c.phone }]));
-  const groupById = new Map(groups.map((g) => [g._id.toString(), { _id: g._id, name: g.name }]));
+  const byId = new Map(customers.map((c) => [c._id.toString(), { _id: c._id, name: c.name, code: c.code ?? null, email: c.email, phone: c.phone }]));
+  const groupById = new Map(groups.map((g) => [g._id.toString(), { _id: g._id, name: g.name, code: g.code ?? null }]));
   return rows.map((r) => ({
     ...present(r),
     customer: byId.get(r.customerId.toString()) ?? null,
@@ -346,7 +350,7 @@ const listByStatus = async (filter: Record<string, unknown>, q: ListPoliciesQuer
 };
 
 export const list = async (q: ListPoliciesQuery) => {
-  await ensurePolicyTypeCodes();
+  await Promise.all([ensurePolicyTypeCodes(), ensureCodes()]);
   const { Policy } = tenantModels();
   const filter = await buildFilter(q);
   const skip = (q.page - 1) * q.limit;
@@ -456,6 +460,7 @@ export const summary = async () => {
 
 export const getById = async (id: string) => {
   assertId(id);
+  await ensureCodes();
   const { Policy, Claim } = tenantModels();
   const policy = await Policy.findOne({ _id: new Types.ObjectId(id), ...policyScope() }).lean();
   if (!policy) throw ApiError.notFound('Policy not found');
@@ -471,7 +476,9 @@ export const getById = async (id: string) => {
     (policy.history ?? []).filter((h) => h.action === 'agent_assigned').map((h) => ({ at: h.at, by: h.by, from: h.from ?? null, fromName: name(h.from), to: h.to ?? null, toName: name(h.to) })).reverse(),
     ['by']
   );
-  return { ...(withUsers as typeof decorated), claimCount, agentHistory };
+  // The policyholder's own group, for a policy that is not linked to one itself.
+  const own = decorated.familyGroup ? null : await tenantModels().FamilyGroup.findOne({ ...familyScope(), 'members.customerId': policy.customerId }).select('name code').lean();
+  return { ...(withUsers as typeof decorated), claimCount, agentHistory, customerGroup: own ? { _id: own._id, name: own.name, code: own.code ?? null } : null };
 };
 
 /**
@@ -480,7 +487,7 @@ export const getById = async (id: string) => {
  */
 const AGENT_LOCKED = [
   'premiumPaise', 'netPremiumPaise', 'sumInsuredPaise', 'odPremiumPaise', 'tpPremiumPaise', 'addonPremiumPaise', 'basePremiumPaise', 'gstPaise', 'gstPercent',
-  'stampDutyPaise', 'maturityAmountPaise', 'premiumFrequency', 'insurer', 'insuranceCompanyId', 'newInsuranceCompany', 'catalogInsurerId', 'customerId', 'policyNumber', 'addons',
+  'stampDutyPaise', 'maturityAmountPaise', 'premiumFrequency', 'payInInstalments', 'insurer', 'insuranceCompanyId', 'newInsuranceCompany', 'catalogInsurerId', 'customerId', 'policyNumber', 'addons',
 ];
 const same = (a: unknown, b: unknown) => {
   const norm = (v: unknown): unknown => (v instanceof Types.ObjectId ? v.toString() : v === undefined ? null : v);
@@ -498,12 +505,42 @@ const assertAgentMayUpdate = (input: Record<string, unknown>, policy: Record<str
   if (locked.length) throw ApiError.forbidden(`Agents can't change ${locked.join(', ')}. Ask your company to change it.`, 'AGENT_FIELD_LOCKED');
 };
 
+const NOT_TRACKED = new Set(['updatedBy', 'updatedAt', 'history', 'documents', 'insuranceCompanyId', 'companyPlanId', '__v']);
+/** A field's value as short text for the history (amounts in rupees, dates as days). */
+const asText = (field: string, v: unknown): string | null => {
+  if (v === null || v === undefined || v === '') return null;
+  if (v instanceof Date) return v.toISOString().slice(0, 10);
+  if (field.endsWith('Paise') && typeof v === 'number') return `₹${(v / 100).toLocaleString('en-IN')}`;
+  if (field === 'insuredPersons' || field === 'addons') return (v as { name: string }[]).map((x) => x.name).join(', ').slice(0, 300) || null;
+  if (typeof v === 'object') return Object.entries(v as Record<string, unknown>).filter(([, x]) => x !== null && x !== undefined && x !== '').map(([k, x]) => `${k.replace(/_/g, ' ')}: ${x instanceof Date ? x.toISOString().slice(0, 10) : String(x)}`).join(', ').slice(0, 300) || null;
+  return String(v).slice(0, 300);
+};
+/** What an edit changed, field by field (type details one by one). */
+const changesBetween = (before: Record<string, unknown>, after: Record<string, unknown>) => {
+  const out: { field: string; from: string | null; to: string | null }[] = [];
+  const compare = (field: string, a: unknown, b: unknown) => {
+    const [from, to] = [asText(field, a), asText(field, b)];
+    if (from !== to) out.push({ field: field.replace(/Paise$/, '').slice(0, 60), from, to });
+  };
+  for (const k of new Set([...Object.keys(before), ...Object.keys(after)])) {
+    if (NOT_TRACKED.has(k)) continue;
+    if (k !== 'details') {
+      compare(k, before[k], after[k]);
+      continue;
+    }
+    const [a, b] = [(before.details ?? {}) as Record<string, unknown>, (after.details ?? {}) as Record<string, unknown>];
+    for (const d of new Set([...Object.keys(a), ...Object.keys(b)])) compare(d, a[d], b[d]);
+  }
+  return out.slice(0, 60);
+};
+
 export const update = async (id: string, input: UpdatePolicyInput, userId: Types.ObjectId) => {
   const policy = await loadScoped(id);
   // Expired policies can still be corrected (e.g. after an upload); cancelled ones are closed.
   if (policy.status === 'Cancelled') throw ApiError.badRequest('Cancelled policies cannot be edited.', 'POLICY_CLOSED');
   const { startDate, endDate, insuranceCompanyId, companyPlanId, newInsuranceCompany, newCompanyPlan, catalogInsurerId, insuranceTypeCode, ...rest } = input;
-  assertAgentMayUpdate(input as Record<string, unknown>, policy.toObject() as unknown as Record<string, unknown>);
+  const before = policy.toObject() as unknown as Record<string, unknown>;
+  assertAgentMayUpdate(input as Record<string, unknown>, before);
   const insurer = await resolveInsurer({ insuranceCompanyId, companyPlanId, newCompany: newInsuranceCompany, newPlan: newCompanyPlan, catalogInsurerId }, userId);
   policy.set({ ...formValues(rest as Record<string, unknown>, rest.type ?? policy.type), ...insurer });
   if (insuranceTypeCode !== undefined || rest.type !== undefined || rest.details !== undefined) {
@@ -514,7 +551,8 @@ export const update = async (id: string, input: UpdatePolicyInput, userId: Types
   checkDates(policy.startDate, policy.endDate);
   if (effectiveStatus(policy) === 'Active') assertCanActivate(policy);
   policy.updatedBy = userId;
-  policy.history.push({ at: new Date(), by: userId, action: 'updated', from: null, to: null });
+  const changes = changesBetween(before, policy.toObject() as unknown as Record<string, unknown>);
+  policy.history.push({ at: new Date(), by: userId, action: 'updated', from: null, to: null, ...(changes.length ? { changes } : {}) });
   await policy.save();
   return present(policy.toJSON() as IPolicy);
 };
@@ -542,6 +580,11 @@ export const remove = async (id: string) => {
   if (await Commission.exists({ policyId: policy._id })) throw ApiError.conflict('This policy has commission records, so it is kept (it cannot be deleted).', 'POLICY_HAS_COMMISSIONS');
   await Policy.deleteOne({ _id: policy._id });
   await FollowUp.deleteMany({ policyId: policy._id });
+  // Notes and files stay with the customer; they are no longer about a policy.
+  const { CustomerNote, CustomerFile, RenewalRecord } = tenantModels();
+  await RenewalRecord.deleteMany({ policyId: policy._id });
+  await CustomerNote.updateMany({ policyId: policy._id }, { $set: { policyId: null, followUpId: null } }, { timestamps: false });
+  await CustomerFile.updateMany({ policyId: policy._id }, { $set: { policyId: null } }, { timestamps: false });
   const tenantId = getContext()?.tenantId;
   if (tenantId) for (const d of policy.documents ?? []) await getDocumentStore().remove(tenantId.toString(), d.documentId).catch(() => undefined);
 };

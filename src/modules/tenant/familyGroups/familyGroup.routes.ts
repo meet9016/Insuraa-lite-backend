@@ -23,6 +23,7 @@ router.get('/discover', canRead, asyncHandler(FamilyGroupController.discover));
 router.post('/discover/ignore', canManage, validate({ body: ignoreHouseholdSchema }), asyncHandler(FamilyGroupController.ignoreHousehold));
 router.post('/suggestions', canRead, validate({ body: suggestionsSchema }), asyncHandler(FamilyGroupController.suggestions));
 router.post('/people-suggestions', canRead, validate({ body: peopleSuggestionsSchema }), asyncHandler(FamilyGroupController.peopleSuggestions));
+router.get('/options', canRead, asyncHandler(FamilyGroupController.options));
 router.get('/:id', canRead, asyncHandler(FamilyGroupController.get));
 router.get('/:id/suggestions', canRead, asyncHandler(FamilyGroupController.groupSuggestions));
 router.post('/', canManage, validate({ body: createFamilyGroupSchema }), asyncHandler(FamilyGroupController.create));

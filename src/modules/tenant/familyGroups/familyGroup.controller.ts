@@ -18,6 +18,9 @@ export const list = async (req: Request, res: Response): Promise<void> => {
   const r = await FamilyGroupService.list(validatedQuery<ListFamilyGroupsQuery>(req));
   ApiResponse.success(res, 'Family groups', r.groups, { page: r.page, limit: r.limit, total: r.total, totalPages: r.totalPages });
 };
+export const options = async (_req: Request, res: Response): Promise<void> => {
+  ApiResponse.success(res, 'Family groups', await FamilyGroupService.options());
+};
 export const get = async (req: Request, res: Response): Promise<void> => {
   ApiResponse.success(res, 'Family group', await FamilyGroupService.get(id(req)));
 };

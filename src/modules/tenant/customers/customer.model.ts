@@ -22,10 +22,13 @@
 import { Schema, model, Types, Model } from 'mongoose';
 import { tenantScopePlugin } from '../../../core/db/tenantScope.plugin.js';
 import { mobileKeys } from '../../../core/validation/contact.js';
+import { withAutoCode } from '../codes/codes.js';
 
 export interface ICustomer {
   _id: Types.ObjectId;
   tenantId: Types.ObjectId;
+  /** Customer id shown to people (CUS-1001); given when the record is saved (codes/codes.ts). */
+  code?: string;
   name: string;
   email?: string;
   pan?: string | null;
@@ -110,6 +113,7 @@ export const customerSchema = new Schema<ICustomer>(
 
 // Adds tenantId + automatic tenant filtering on every query.
 customerSchema.plugin(tenantScopePlugin);
+withAutoCode(customerSchema, 'customer');
 
 customerSchema.pre('validate', function () {
   if (this.isModified('phone') || this.phoneLast4 === undefined) Object.assign(this, mobileKeys(this.phone));

@@ -14,7 +14,9 @@ import { Types } from 'mongoose';
 import { tenantModels } from '../../../core/db/tenantModels.js';
 import { escapeRegex } from '../../../core/validation/common.js';
 import { maskedFits, normalizeName, parseEmail, parseMobile, sameName } from '../../../core/validation/contact.js';
-import { customerScope } from './customerAccess.js';
+import { customerScope, familyScope } from './customerAccess.js';
+import { agentRefs } from '../agents/agent.directory.js';
+import { policyScope } from '../policies/policyAccess.js';
 
 export type DupConfidence = 'High' | 'Medium' | 'Low';
 export interface DuplicateCandidate {
@@ -24,6 +26,11 @@ export interface DuplicateCandidate {
   email: string | null;
   confidence: DupConfidence;
   reasons: string[];
+  /** What tells people with the same name apart. */
+  code: string | null;
+  group: { _id: string; name: string; code: string | null } | null;
+  agent: string | null;
+  policies: string[];
 }
 export interface PersonLike {
   name?: string | null;
@@ -49,7 +56,7 @@ export const findDuplicates = async (p: PersonLike, excludeId?: Types.ObjectId |
   if (words.length) or.push({ name: { $regex: words.map((w) => escapeRegex(w)).join('.*'), $options: 'i' } });
   if (!or.length) return [];
   const scope = await customerScope();
-  const rows = await Customer.find({ $and: [{ $or: or }, scope, ...(excludeId ? [{ _id: { $ne: excludeId } }] : [])] }).select('name phone phoneDigits email dateOfBirth').limit(40).lean();
+  const rows = await Customer.find({ $and: [{ $or: or }, scope, ...(excludeId ? [{ _id: { $ne: excludeId } }] : [])] }).select('name code phone phoneDigits email dateOfBirth ownerAgentId').limit(40).lean();
   const out: DuplicateCandidate[] = [];
   for (const c of rows) {
     const reasons: string[] = [];
@@ -66,9 +73,21 @@ export const findDuplicates = async (p: PersonLike, excludeId?: Types.ObjectId |
     if (named && p.dateOfBirth && c.dateOfBirth && day(p.dateOfBirth) === day(c.dateOfBirth)) bump('High', 'Same name and date of birth.');
     if (named && mobile?.masked && c.phoneDigits && maskedFits(mobile, c.phoneDigits)) bump('Medium', `Same name, and the masked mobile ${mobile.raw} fits their number.`);
     if (named && !reasons.length) bump('Low', 'Same name only. Check before merging.');
-    if (level) out.push({ id: c._id.toString(), name: c.name, phone: c.phone, email: c.email ?? null, confidence: level, reasons });
+    if (level) out.push({ id: c._id.toString(), name: c.name, phone: c.phone, email: c.email ?? null, confidence: level, reasons, code: c.code ?? null, group: null, agent: c.ownerAgentId?.toString() ?? null, policies: [] });
   }
-  return out.sort((a, b) => RANK[b.confidence] - RANK[a.confidence]).slice(0, 10);
+  const top = out.sort((a, b) => RANK[b.confidence] - RANK[a.confidence]).slice(0, 10);
+  if (!top.length) return top;
+  const ids = top.map((d) => new Types.ObjectId(d.id));
+  const { Policy, FamilyGroup } = tenantModels();
+  const [policies, groups, agents] = await Promise.all([
+    Policy.find({ ...policyScope(), customerId: { $in: ids } }).select('customerId policyNumber type').lean(),
+    FamilyGroup.find({ ...familyScope(), 'members.customerId': { $in: ids } }).select('name code members.customerId').lean(),
+    agentRefs(top.map((d) => (d.agent ? new Types.ObjectId(d.agent) : null))),
+  ]);
+  return top.map((d) => {
+    const g = groups.find((x) => x.members.some((m) => m.customerId?.toString() === d.id));
+    return { ...d, group: g ? { _id: g._id.toString(), name: g.name, code: g.code ?? null } : null, agent: d.agent ? (agents.get(d.agent)?.name ?? null) : null, policies: policies.filter((p) => p.customerId.toString() === d.id).map((p) => `${p.policyNumber} (${p.type})`) };
+  });
 };
 
 /** Pairs of probable duplicates in the member's customers (strong signals only), for review. */
