@@ -64,11 +64,29 @@ class TenantConnectionManager {
   private async open(tenant: TenantConnectionTarget): Promise<Entry> {
     const key = tenant._id.toString();
     const infra = tenant.infra;
-    if (infra?.status !== 'READY' || !infra.clusterId || !infra.databaseName || !infra.databaseUser || infra.environment !== env.APP_ENV) throw unavailable();
+    if (infra?.status !== 'READY' || !infra.clusterId || !infra.databaseName || !infra.databaseUser || infra.environment !== env.APP_ENV) {
+      console.error(
+        `❌ Tenant database config unavailable for tenant ${key}: status=${infra?.status ?? 'missing'} env=${infra?.environment ?? 'missing'} (expected ${env.APP_ENV}) hasClusterId=${!!infra?.clusterId} hasDbName=${!!infra?.databaseName} hasDbUser=${!!infra?.databaseUser}`
+      );
+      throw unavailable();
+    }
 
     const cluster = await AtlasCluster.findOne({ _id: infra.clusterId, tenantId: tenant._id, environment: env.APP_ENV }).select('connectionUri').lean();
-    const password = await CredentialService.reveal({ ownerId: key, purpose: 'tenant-db-password' }).catch(() => null);
-    if (!cluster?.connectionUri || !password) throw unavailable();
+    if (!cluster?.connectionUri) {
+      console.error(`❌ Tenant database cluster unavailable for tenant ${key}: clusterId=${infra.clusterId.toString()} env=${env.APP_ENV} found=${!!cluster}`);
+      throw unavailable();
+    }
+    let password: string | null = null;
+    try {
+      password = await CredentialService.reveal({ ownerId: key, purpose: 'tenant-db-password' });
+    } catch (error) {
+      console.error(`❌ Tenant database credential decryption failed for tenant ${key}: ${describeError(error)}`);
+      throw unavailable();
+    }
+    if (!password) {
+      console.error(`❌ Tenant database credential missing for tenant ${key} (purpose=tenant-db-password).`);
+      throw unavailable();
+    }
 
     let conn: Connection | undefined;
     try {
