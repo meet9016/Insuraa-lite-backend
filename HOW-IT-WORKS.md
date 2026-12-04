@@ -63,7 +63,7 @@ PROVISIONING_FAILED            ACTIVE_PAID (plan activated: same client, project
 ## The 10 flows
 
 1. **A company registers itself** (client app → Start free trial) — details (incl. address, optional
-   GST, pincode lookup) → email link + SMS code → company and Admin created → the SAME provisioning →
+   GST, pincode lookup) → email confirmation link → company and Admin created → the SAME provisioning →
    trial starts when ready. Code: `src/modules/platform/registrations/registration.service.ts`,
    `src/modules/auth/auth.service.ts` (`completeRegistration`). One trial per email, mobile and GST.
    Registration never says whether an email has an account (the address gets the link or a notice)
@@ -289,7 +289,7 @@ workers can never run the same job). Connecting a request to the right client da
 - Only **M0** clusters; no upgrades, no Flex/Serverless; no paid fallback when capacity is missing.
 - Network access only as single IPs (`a.b.c.d/32`); `0.0.0.0/0` is refused.
 - Only the organization in `ATLAS_ORG_ID`; a protected organization is refused.
-- Only an active Super Admin, or a company's own COMPLETED (email- and SMS-verified) registration, can start provisioning.
+- Only an active Super Admin, or a company's own COMPLETED (email-verified) registration, can start provisioning.
 - A project is deleted only after Atlas confirms it is this client's.
 - A client is marked READY only by the last step, after the identity and isolation checks.
 - No secrets in logs, API responses or the Super Admin UI.
@@ -400,7 +400,7 @@ agency DB     customers              unchanged: the account links to it, never c
   customer's OWN policies on which that person is insured. Agents shown: name, work phone, contact email.
 - **Sandbox for app development**: `npm run dev:customer-sandbox` (in-memory DB, seeded, port 5000, APP_ENV=test;
   emails captured at `GET /api/dev/outbox?to=<email>`). Tests: `tests/integration/customerIdentity.test.ts`.
-- **Not yet available in production**: an SMS provider. Email is sent over SMTP (see "Email" below).
+- Registration uses email confirmation over SMTP (see "Email" below); SMS OTP is not used.
 
 ## Email (SMTP, queue, templates)
 

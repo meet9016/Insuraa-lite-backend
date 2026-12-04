@@ -18,7 +18,7 @@
  *  F. Capacity and failures: no capacity -> WAITING_CAPACITY (no paid tier) -> retry; Atlas
  *     429, timeout, 5xx on cluster/user creation recovered; non-retryable -> review, cleanup, retry.
  *     Public signup (mock mode on) creates a shared-database workspace and no Atlas resources.
- *  G. Self-service lifecycle: registration with email + SMS verification -> the same 10-step
+ *  G. Self-service lifecycle: registration with email verification -> the same 10-step
  *     provisioning -> 7-day trial with 50 policies / 50 AI credits (quota enforced) -> trial end
  *     blocks EVERY company user (old tokens, refresh, login) -> lifecycle job: TRIAL_EXPIRED with
  *     14-day retention, then CLEANUP_ELIGIBLE (never deleted automatically) -> Super Admin typed-name
@@ -543,17 +543,13 @@ try {
   const gToken = gStart.json.data?.registrationToken as string;
   const gEmail = await call('GET', `/dev/outbox?to=${encodeURIComponent('owner@trialco.test')}`, { scanSkip: true });
   const gLink = decodeURIComponent(gEmail.json.data?.find((m: any) => m.template === 'email_verification')?.text.match(/token=([^\s&]+)/)?.[1] ?? '');
-  const gSms = await call('GET', '/dev/sms?to=9811122233', { scanSkip: true });
-  const gOtp = gSms.json.data?.[0]?.text.match(/\b(\d{6})\b/)?.[1] ?? '';
-  sensitiveSeen.push(gLink, gOtp);
+  sensitiveSeen.push(gLink);
   const gTooEarly = await call('POST', '/v1/auth/register/complete', { body: { registrationToken: gToken } });
   await call('POST', '/v1/auth/register/verify-email', { body: { token: gLink } });
-  const gWrongOtp = await call('POST', '/v1/auth/register/verify-phone', { body: { registrationToken: gToken, otp: gOtp === '000000' ? '111111' : '000000' } });
-  await call('POST', '/v1/auth/register/verify-phone', { body: { registrationToken: gToken, otp: gOtp } });
   const gDone = await call('POST', '/v1/auth/register/complete', { body: { registrationToken: gToken } });
   check(
-    'G: registration needs email + SMS verification, then creates the company and its Admin (signed in, workspace being prepared)',
-    gStart.status === 201 && gTooEarly.status === 400 && gWrongOtp.status === 400 && gDone.status === 201 && gDone.json.data?.role === 'owner' && gDone.json.data?.tenant?.lifecycleState === 'PROVISIONING',
+    'G: registration needs email verification, then creates the company and its Admin (signed in, workspace being prepared)',
+    gStart.status === 201 && gTooEarly.status === 400 && gDone.status === 201 && gDone.json.data?.role === 'owner' && gDone.json.data?.tenant?.lifecycleState === 'PROVISIONING',
     JSON.stringify(gDone.json).slice(0, 300)
   );
   const gId = gDone.json.data?.tenant?.id as string;

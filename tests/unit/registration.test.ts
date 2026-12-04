@@ -2,7 +2,7 @@
  * Self-service registration (registration.service.ts) end to end in-process: verification, the
  * same 10-step provisioning as Super Admin clients (mock Atlas, real auth-enabled mongods), trial
  * start with quotas, duplicates and races, and provider failures. Never calls real Atlas, real
- * SMS/GST providers or the internet (the pincode lookup is replaced).
+ * GST providers or the internet (the pincode lookup is replaced).
  */
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -29,7 +29,7 @@ const m = {} as {
   ProvisioningWorker: typeof import('../../src/jobs/provisioning.worker.js').ProvisioningWorker;
   tenantConnections: typeof import('../../src/core/db/tenantConnections.js').tenantConnections;
   outbox: typeof import('../../src/modules/platform/email/email.service.js').outbox;
-  sms: typeof import('../../src/modules/platform/integrations/sms.service.js');
+  emailConfig: typeof import('../../src/modules/platform/email/email.config.js').emailConfig;
   gst: typeof import('../../src/modules/platform/integrations/gst.service.js');
   pin: typeof import('../../src/modules/platform/integrations/pincode.service.js');
   ensureEnvOrganization: typeof import('../../src/modules/platform/atlas/atlasClientFactory.js').ensureEnvOrganization;
@@ -60,13 +60,11 @@ const lastEmailToken = (to: string) => {
   return decodeURIComponent(msg!.text.match(/token=([^\s&]+)/)![1]);
 };
 const lastTemplate = (to: string) => [...m.outbox.messages].reverse().find((x) => x.to === to)?.template;
-const lastOtp = (phone: string) => [...m.sms.smsOutbox.messages].reverse().find((x) => x.to === `+91${phone}`)!.text.match(/\b(\d{6})\b/)![1];
 
-/** Starts and fully verifies a registration; returns its token. */
+/** Starts and verifies a registration by email; returns its token. */
 const verified = async (input = details()) => {
   const start = await m.Reg.start(input as never);
   await m.Reg.verifyEmail(lastEmailToken(input.email as string));
-  await m.Reg.verifyPhone(start.registrationToken, lastOtp(input.phone as string));
   return { token: start.registrationToken, input };
 };
 const drain = async (tenantId: Types.ObjectId, timeoutMs = 60_000) => {
@@ -112,7 +110,7 @@ before(async () => {
   m.ProvisioningWorker = (await import('../../src/jobs/provisioning.worker.js')).ProvisioningWorker;
   m.tenantConnections = (await import('../../src/core/db/tenantConnections.js')).tenantConnections;
   m.outbox = (await import('../../src/modules/platform/email/email.service.js')).outbox;
-  m.sms = await import('../../src/modules/platform/integrations/sms.service.js');
+  m.emailConfig = (await import('../../src/modules/platform/email/email.config.js')).emailConfig;
   m.gst = await import('../../src/modules/platform/integrations/gst.service.js');
   m.pin = await import('../../src/modules/platform/integrations/pincode.service.js');
   m.ensureEnvOrganization = (await import('../../src/modules/platform/atlas/atlasClientFactory.js')).ensureEnvOrganization;
@@ -137,7 +135,7 @@ after(async () => {
   await rs.stop({ doCleanup: true, force: true });
 });
 
-test('registration -> verify email + SMS -> company and Admin -> same 10-step provisioning -> 7-day trial with 50/50', async () => {
+test('registration -> verify email -> company and Admin -> same 10-step provisioning -> 7-day trial with 50/50', async () => {
   const projectsBefore = mock.projects.size;
   const input = details({ gstNumber: undefined });
   const start = await m.Reg.start(input as never);
@@ -147,8 +145,6 @@ test('registration -> verify email + SMS -> company and Admin -> same 10-step pr
   await assert.rejects(m.Reg.complete(start.registrationToken), { code: 'VERIFICATION_REQUIRED' });
 
   await m.Reg.verifyEmail(lastEmailToken(input.email));
-  await assert.rejects(m.Reg.complete(start.registrationToken), { code: 'VERIFICATION_REQUIRED' }, 'phone still missing');
-  await m.Reg.verifyPhone(start.registrationToken, lastOtp(input.phone));
 
   const { result, refreshToken } = await m.AuthService.completeRegistration(start.registrationToken, { ip: '127.0.0.1' });
   assert.ok(refreshToken && result.tokens.accessToken, 'the Admin is signed in');
@@ -177,24 +173,19 @@ test('registration -> verify email + SMS -> company and Admin -> same 10-step pr
   await assert.rejects(m.Reg.complete(start.registrationToken), { code: 'REGISTRATION_NOT_FOUND' });
 });
 
-test('SMS code: wrong codes are counted and lock after 5; a resend gives a new code; cooldown applies', async () => {
+test('email confirmation link: invalid link refused; resend gives a new link and invalidates the old one; cooldown applies', async () => {
   const input = details();
   const { registrationToken } = await m.Reg.start(input as never);
-  const good = lastOtp(input.phone);
-  const bad = good === '000000' ? '111111' : '000000';
-  for (let i = 0; i < 5; i++) await assert.rejects(m.Reg.verifyPhone(registrationToken, bad), { code: 'OTP_INVALID' });
-  await assert.rejects(m.Reg.verifyPhone(registrationToken, good), { code: 'OTP_LOCKED' }, 'even the right code is refused once locked');
-  await assert.rejects(m.Reg.resend(registrationToken, 'sms'), { code: 'RESEND_TOO_SOON' });
-  await m.Registration.updateMany({ phone: input.phone }, { $set: { 'phoneVerification.lastSentAt': new Date(Date.now() - 60_000) } });
-  await m.Reg.resend(registrationToken, 'sms');
-  const fresh = lastOtp(input.phone);
-  const status = await m.Reg.verifyPhone(registrationToken, fresh);
-  assert.equal(status.phoneVerified, true);
-  // Expired code.
-  const other = details();
-  const r2 = await m.Reg.start(other as never);
-  await m.Registration.updateMany({ phone: other.phone }, { $set: { 'phoneVerification.codeExpiresAt': new Date(Date.now() - 1) } });
-  await assert.rejects(m.Reg.verifyPhone(r2.registrationToken, lastOtp(other.phone)), { code: 'OTP_EXPIRED' });
+  const firstToken = lastEmailToken(input.email);
+  await assert.rejects(m.Reg.verifyEmail('invalid-token-that-does-not-exist'), { code: 'VERIFICATION_LINK_INVALID' });
+  await assert.rejects(m.Reg.resend(registrationToken), { code: 'RESEND_TOO_SOON' });
+  await m.Registration.updateMany({ email: input.email }, { $set: { 'emailVerification.lastSentAt': new Date(Date.now() - 60_000) } });
+  await m.Reg.resend(registrationToken);
+  const freshToken = lastEmailToken(input.email);
+  assert.notEqual(freshToken, firstToken);
+  await assert.rejects(m.Reg.verifyEmail(firstToken), { code: 'VERIFICATION_LINK_INVALID' }, 'old link stops working');
+  const status = await m.Reg.verifyEmail(freshToken);
+  assert.equal(status.emailVerified, true);
 });
 
 test('duplicates: email that used a trial, phone, GST; completing twice; a parallel race creates one company', async () => {
@@ -229,7 +220,7 @@ test('duplicates: email that used a trial, phone, GST; completing twice; a paral
   await drain(created.value.tenant._id);
 });
 
-test('address and providers: unknown pincode, wrong state, lookup unavailable, GST/SMS providers off', async () => {
+test('address and providers: unknown pincode, wrong state, lookup unavailable, GST/email providers off', async () => {
   await assert.rejects(m.Reg.start(details({ address: { line1: 'x road', pincode: '999999', city: 'X', state: 'Y' } }) as never), { code: 'PINCODE_INVALID' });
   await assert.rejects(m.Reg.start(details({ address: { line1: 'x road', pincode: '400001', city: 'Pune', state: 'Karnataka' } }) as never), { code: 'PINCODE_STATE_MISMATCH' });
   // Lookup unreachable: the format check is enough, city/state as entered.
@@ -240,11 +231,12 @@ test('address and providers: unknown pincode, wrong state, lookup unavailable, G
   await assert.rejects(m.Reg.start(details({ gstNumber: validGstin('ABCDE1234F') }) as never), { code: 'GST_VERIFICATION_UNAVAILABLE' });
   assert.ok((await m.Reg.start(details() as never)).registrationToken, 'without GST it still works');
 
-  m.sms.setSmsTransport({ name: 'disabled', available: false, send: async () => undefined });
+  const origDesc = Object.getOwnPropertyDescriptor(m.emailConfig, 'available');
+  Object.defineProperty(m.emailConfig, 'available', { get: () => false, configurable: true });
   try {
     await assert.rejects(m.Reg.start(details() as never), { code: 'REGISTRATION_UNAVAILABLE' });
   } finally {
-    m.sms.setSmsTransport(m.sms.smsOutbox);
+    if (origDesc) Object.defineProperty(m.emailConfig, 'available', origDesc);
   }
 });
 
@@ -276,10 +268,9 @@ test('#8 the same answer for every email: no account discovery, no password test
   const existing = await m.User.create({ name: 'Has Account', email: `has${++seq}@example.com`, password: 'Real-pass-123' });
   const fresh = await m.Reg.start(details() as never);
   const wrongPw = await m.Reg.start(details({ email: existing.email, password: 'Wrong-pass-999' }) as never);
-  const wrongPhone = (await m.Registration.findOne({ email: existing.email, status: 'PENDING' }).lean())!.phone;
   const shape = (r: Record<string, unknown>) => Object.entries(r).map(([k, v]) => `${k}:${v instanceof Date ? 'date' : typeof v}`).sort().join(',');
   assert.equal(shape(wrongPw), shape(fresh));
-  for (const r of [fresh, wrongPw]) assert.ok(r.emailSent && r.smsSent && r.gstVerified === false);
+  for (const r of [fresh, wrongPw]) assert.ok(r.emailSent && r.gstVerified === false);
   assert.equal(lastTemplate(existing.email), 'email_verification', 'the address owner gets the link');
 
   // The right password gives exactly the same kind of answer (the password is never checked here).
@@ -302,7 +293,6 @@ test('#8 the same answer for every email: no account discovery, no password test
   // The owner of the existing account (who receives the link) can go on; the password typed in the
   // registration is NOT applied: the account keeps its own password.
   await m.Reg.verifyEmail(lastEmailToken(existing.email));
-  await m.Reg.verifyPhone(wrongPw.registrationToken, lastOtp(wrongPhone));
   const done = await m.AuthService.completeRegistration(wrongPw.registrationToken, {});
   assert.equal(done.result.user._id.toString(), existing._id.toString(), 'the existing account owns the new company');
   await assert.rejects(m.AuthService.login({ email: existing.email, password: 'Wrong-pass-999' }, {}), { statusCode: 401 });
@@ -310,36 +300,31 @@ test('#8 the same answer for every email: no account discovery, no password test
   await drain(new Types.ObjectId(done.result.tenant.id));
 });
 
-test('#7 SMS/email limits per mobile number and per email address, whatever the IP or registration', async () => {
-  const phone = '9555500001';
-  const sent = () => m.sms.smsOutbox.messages.filter((x) => x.to === `+91${phone}`).length;
+test('#7 email limits per email address, whatever the IP or registration', async () => {
+  const email = `limited${++seq}@example.com`;
+  const sent = () => m.outbox.messages.filter((x) => x.to === email && x.template === 'email_verification').length;
   const before = sent();
-  // Five registrations for the same phone from five different IPs: allowed (5 per hour).
-  for (let i = 0; i < 5; i++) await m.Reg.start(details({ phone }) as never, { ip: `203.0.113.${i + 1}` });
+  // Five registrations for the same email from five different IPs: allowed (5 per hour).
+  for (let i = 0; i < 5; i++) await m.Reg.start(details({ email, phone: `95555${String(10000 + i)}` }) as never, { ip: `203.0.113.${20 + i}` });
   // The sixth, from yet another IP: refused, nothing sent.
-  await assert.rejects(m.Reg.start(details({ phone }) as never, { ip: '198.51.100.7' }), { code: 'VERIFICATION_LIMIT', statusCode: 429 });
+  await assert.rejects(m.Reg.start(details({ email, phone: '9555519999' }) as never, { ip: '198.51.100.7' }), { code: 'VERIFICATION_LIMIT', statusCode: 429 });
   assert.equal(sent() - before, 5);
 
-  // The same for one email address with different phones.
-  const email = `limited${++seq}@example.com`;
-  for (let i = 0; i < 5; i++) await m.Reg.start(details({ email, phone: `95555${String(10000 + i)}` }) as never, { ip: `203.0.113.${20 + i}` });
-  await assert.rejects(m.Reg.start(details({ email, phone: '9555519999' }) as never), { code: 'VERIFICATION_LIMIT' });
-
-  // Resends count too: per registration at most 5 sends (30 s apart), and across registrations the phone limit.
-  const q = details({ phone: '9555520001' });
+  // Resends count too: per registration at most 5 sends (30 s apart), and across registrations the email limit.
+  const q = details({ email: `resend${++seq}@example.com`, phone: '9555520001' });
   const reg = await m.Reg.start(q as never);
   const tokenHash = crypto.createHash('sha256').update(reg.registrationToken).digest('hex');
-  const oldCode = lastOtp('9555520001');
-  await assert.rejects(m.Reg.resend(reg.registrationToken, 'sms'), { code: 'RESEND_TOO_SOON' });
+  const oldLink = lastEmailToken(q.email);
+  await assert.rejects(m.Reg.resend(reg.registrationToken), { code: 'RESEND_TOO_SOON' });
   for (let i = 0; i < 4; i++) {
-    await m.Registration.updateOne({ tokenHash }, { $set: { 'phoneVerification.lastSentAt': new Date(Date.now() - 60_000) } });
-    await m.Reg.resend(reg.registrationToken, 'sms');
+    await m.Registration.updateOne({ tokenHash }, { $set: { 'emailVerification.lastSentAt': new Date(Date.now() - 60_000) } });
+    await m.Reg.resend(reg.registrationToken);
   }
-  await m.Registration.updateOne({ tokenHash }, { $set: { 'phoneVerification.lastSentAt': new Date(Date.now() - 60_000) } });
-  await assert.rejects(m.Reg.resend(reg.registrationToken, 'sms'), { code: 'RESEND_LIMIT' });
-  await assert.rejects(m.Reg.start(details({ phone: '9555520001' }) as never), { code: 'VERIFICATION_LIMIT' }, 'a new registration does not reset the phone limit');
-  // A replaced code no longer works.
-  if (oldCode !== lastOtp('9555520001')) await assert.rejects(m.Reg.verifyPhone(reg.registrationToken, oldCode), { code: 'OTP_INVALID' });
+  await m.Registration.updateOne({ tokenHash }, { $set: { 'emailVerification.lastSentAt': new Date(Date.now() - 60_000) } });
+  await assert.rejects(m.Reg.resend(reg.registrationToken), { code: 'RESEND_LIMIT' });
+  await assert.rejects(m.Reg.start(details({ email: q.email, phone: '9555520002' }) as never), { code: 'VERIFICATION_LIMIT' }, 'a new registration does not reset the email limit');
+  // A replaced link no longer works.
+  await assert.rejects(m.Reg.verifyEmail(oldLink), { code: 'VERIFICATION_LINK_INVALID' });
 });
 
 test('#6 provisioning that fails to start right after registration is requested again; company never active meanwhile', async () => {

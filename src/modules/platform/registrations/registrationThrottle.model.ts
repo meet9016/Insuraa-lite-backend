@@ -1,8 +1,8 @@
 /**
- * Counters that limit how many verification messages (SMS codes, confirmation emails) one mobile
- * number or one email address receives, across ALL registrations and ALL IP addresses (platform
- * collection `registrationthrottles`). One row per address and time window; the address is stored
- * only as a hash. Rows remove themselves when their window ends (TTL index).
+ * Counters that limit how many confirmation emails one email address receives, across ALL
+ * registrations and ALL IP addresses (platform collection `registrationthrottles`). One row per
+ * address and time window; the address is stored only as a hash. Rows remove themselves when
+ * their window ends (TTL index).
  *
  * takeQuota() is one atomic update ("add 1 only while below the limit"), so parallel requests from
  * many IPs can never send more than the limit.
@@ -35,7 +35,7 @@ const addressHash = (address: string) => crypto.createHash('sha256').update(addr
  * Counts one more message to `address` in the current `windowMs` window. Returns false (and counts
  * nothing) when `limit` messages were already counted in this window.
  */
-export const takeQuota = async (kind: 'sms' | 'email', address: string, limit: number, windowMs: number, now = Date.now()): Promise<boolean> => {
+export const takeQuota = async (kind: 'email', address: string, limit: number, windowMs: number, now = Date.now()): Promise<boolean> => {
   const windowStart = Math.floor(now / windowMs) * windowMs;
   const _id = `${kind}:${addressHash(address)}:${windowMs}:${windowStart}`;
   // An upsert that finds the row at its limit tries to insert the same _id and gets a duplicate-key

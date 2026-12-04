@@ -7,7 +7,7 @@
  * /v1/platform/auth (super admins and Insuraa staff), /v1/platform/crm (super admins and staff;
  * staff limited to their assigned clients by CrmService) and /v1/platform/* (super admin only:
  * clients, plans, users, provisioning, Atlas organizations, staff management, sales overview).
- * /dev/emails (email previews / test sends) and /dev/sms (SMS codes) exist only outside production;
+ * /dev/emails (email previews / test sends) exists only outside production;
  * /dev/outbox (captured emails) only under APP_ENV=test. With the outbox
  * transports (local preview of what would be sent).
  */
@@ -42,7 +42,6 @@ import { customerAppAccessRoutes } from '../modules/tenant/customerAppAccess/cus
 import { customerWorkRoutes } from '../modules/tenant/customerRequests/staff.routes.js';
 import { pushOutbox } from '../modules/platform/customerAccounts/customerPush.js';
 import { emailDevRoutes, outboxRoute } from '../modules/platform/email/email.dev.routes.js';
-import { smsOutbox } from '../modules/platform/integrations/sms.service.js';
 
 const router = Router();
 
@@ -115,13 +114,6 @@ if (env.APP_ENV === 'test') router.get('/dev/outbox', outboxRoute);
 if (env.APP_ENV !== 'production' && env.PUSH_TRANSPORT === 'outbox') {
   router.get('/dev/push', (_req: Request, res: Response) => {
     ApiResponse.success(res, 'Development push outbox', pushOutbox.messages.slice(-50).reverse().map(({ to, ...m }) => ({ ...m, to: `…${to.slice(-6)}` })));
-  });
-}
-if (env.APP_ENV !== 'production' && env.SMS_PROVIDER === 'outbox') {
-  router.get('/dev/sms', (req: Request, res: Response) => {
-    const to = typeof req.query.to === 'string' ? req.query.to.replace(/\s/g, '') : undefined;
-    const messages = smsOutbox.messages.filter((m) => !to || m.to.endsWith(to.replace(/^\+?91/, ''))).slice(-50).reverse();
-    ApiResponse.success(res, 'Development SMS outbox', messages);
   });
 }
 
