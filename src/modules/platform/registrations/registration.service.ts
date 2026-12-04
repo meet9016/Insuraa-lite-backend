@@ -3,11 +3,10 @@
  *
  *   start()        details checked: email/phone/GST not already used for a trial, GST verified
  *                  (if entered), pincode and state checked with the pincode service. Stores a
- *                  PENDING registration, emails a confirmation link and texts a 6-digit code.
+ *                  PENDING registration and emails a confirmation link.
  *   verifyEmail()  the link from the email (works once; may be opened on another device).
- *   verifyPhone()  the SMS code: 10 minutes, at most 5 tries per code.
- *   resend()       a new link or code (30 s apart, at most 5 of each).
- *   complete()     only when both are verified, in ONE transaction: the Admin user (or the
+ *   resend()       a new confirmation link (30 s apart, at most 5 sends).
+ *   complete()     only when email is verified, in ONE transaction: the Admin user (or the
  *                  existing account), the company (origin 'registration') and the owner membership.
  *                  Then the SAME provisioning as a Super Admin-created client is requested
  *                  (10 steps, own Atlas project + M0 cluster); the trial starts when it is ready.
@@ -24,10 +23,10 @@
  * that confirms its email (proving it owns it) creates its company with its existing password; the
  * password typed here is then ignored. Passwords are checked only by the login.
  *
- * Abuse limits: per IP (routes), and per mobile number and per email address whatever the IP:
+ * Abuse limits: per IP (routes), and per email address whatever the IP:
  * REGISTRATION_MESSAGES_PER_HOUR / _PER_DAY messages across all registrations (takeQuota), plus
- * per registration at most 5 sends, 30 s apart. A new code replaces the previous one. Registration is unavailable (503 REGISTRATION_UNAVAILABLE) while email or SMS
- * sending isn't possible (in production that means until real providers are connected).
+ * per registration at most 5 sends, 30 s apart. A new link replaces the previous one. Registration is
+ * unavailable (503 REGISTRATION_UNAVAILABLE) while email sending isn't configured (SMTP).
  */
 import crypto from 'node:crypto';
 import bcrypt from 'bcryptjs';
@@ -43,15 +42,12 @@ import { initialState, uniqueSlug } from '../tenants/tenant.service.js';
 import * as AuditService from '../audit/audit.service.js';
 import * as EmailService from '../email/email.service.js';
 import { emailDate } from '../email/email.config.js';
-import * as SmsService from '../integrations/sms.service.js';
 import * as GstService from '../integrations/gst.service.js';
 import * as PincodeService from '../integrations/pincode.service.js';
 import { Registration, IRegistration } from './registration.model.js';
 import { takeQuota } from './registrationThrottle.model.js';
 import { isPlatformAccount } from '../staff/platformRoles.js';
 
-const OTP_TTL_MS = 10 * 60 * 1000;
-const OTP_MAX_ATTEMPTS = 5;
 const RESEND_COOLDOWN_MS = 30 * 1000;
 const MAX_SENDS = 5;
 
@@ -66,7 +62,6 @@ export interface RegistrationStartInput {
 }
 
 const sha256 = (value: string) => crypto.createHash('sha256').update(value).digest('hex');
-const otpHash = (id: Types.ObjectId, code: string) => crypto.createHmac('sha256', env.JWT_SECRET).update(`${id.toString()}:${code}`).digest('hex');
 const sameText = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
 export const normalizePhone = (raw: string) => raw.replace(/[\s()-]/g, '').replace(/^(\+91|0091|91(?=\d{10}$)|0(?=\d{10}$))/, '');
 const maskEmail = (email: string) => email.replace(/^(.)(.*)(@.*)$/, (_m, a: string, b: string, c: string) => `${a}${'*'.repeat(Math.min(b.length, 6))}${c}`);
@@ -75,9 +70,9 @@ const maskPhone = (phone: string) => `******${phone.slice(-4)}`;
 /** Any company with this mobile/GST, including deleted ones (one trial ever). */
 const companyWith = (field: 'contact.phone' | 'contact.gstNumber', value: string) => Tenant.exists({ [field]: value } as Record<string, unknown>);
 
-/** Email and SMS must both be deliverable, otherwise nobody can finish verifying. */
+/** Email must be deliverable, otherwise nobody can finish verifying. */
 const assertAvailable = () => {
-  if (!EmailService.isAvailable() || !SmsService.isAvailable()) {
+  if (!EmailService.isAvailable()) {
     throw ApiError.serviceUnavailable('Online registration is not available right now. Please contact Insuraa to open an account.', 'REGISTRATION_UNAVAILABLE');
   }
 };
@@ -87,9 +82,9 @@ const duplicate = (message: string, code: string) => ApiError.conflict(message, 
 const HOUR_MS = 60 * 60 * 1000;
 const tooMany = () => new ApiError(429, 'Too many verification messages were requested for this email or mobile number. Please try again later.', undefined, 'VERIFICATION_LIMIT');
 
-/** One more message to this phone/email, within the per-hour and per-day limits (any IP, any registration). */
-const allowMessage = async (kind: 'sms' | 'email', address: string): Promise<boolean> =>
-  (await takeQuota(kind, address, env.REGISTRATION_MESSAGES_PER_HOUR, HOUR_MS)) && (await takeQuota(kind, address, env.REGISTRATION_MESSAGES_PER_DAY, 24 * HOUR_MS));
+/** One more email to this email address, within the per-hour and per-day limits (any IP, any registration). */
+const allowMessage = async (address: string): Promise<boolean> =>
+  (await takeQuota('email', address, env.REGISTRATION_MESSAGES_PER_HOUR, HOUR_MS)) && (await takeQuota('email', address, env.REGISTRATION_MESSAGES_PER_DAY, 24 * HOUR_MS));
 
 const NOTICE_REASONS: Record<NonNullable<IRegistration['blockedReason']>, string> = {
   TRIAL_ALREADY_USED: 'a free trial has already been used with it',
@@ -130,9 +125,9 @@ export const start = async (input: RegistrationStartInput, meta: { ip?: string }
     address.country = place.country;
   }
 
-  // Message limits for this mobile number and email address, whatever the IP (checked last, so
+  // Message limits for this email address, whatever the IP (checked last, so
   // only a registration that will really send counts).
-  if (!(await allowMessage('sms', phone)) || !(await allowMessage('email', email))) throw tooMany();
+  if (!(await allowMessage(email))) throw tooMany();
 
   // A new start replaces this person's earlier unfinished registrations.
   await Registration.updateMany({ status: 'PENDING', $or: [{ email }, { phone }] }, { $set: { status: 'CANCELLED', expiresAt: new Date() } });
@@ -151,11 +146,9 @@ export const start = async (input: RegistrationStartInput, meta: { ip?: string }
     gst,
     address,
     emailVerification: { tokenHash: sha256(emailToken), sendCount: 1, lastSentAt: new Date() },
-    phoneVerification: { attempts: 0, sendCount: 0 },
     ip: meta.ip ?? null,
   });
   const emailSent = blockedReason ? await sendNotice(registration, blockedReason) : await sendEmailLink(registration, emailToken);
-  const smsSent = await sendOtp(registration);
   await AuditService.record({ actor: { kind: 'system', id: 'registration' }, action: 'registration.started', resourceType: 'Registration', resourceId: registration._id.toString() });
   return {
     registrationToken,
@@ -164,7 +157,6 @@ export const start = async (input: RegistrationStartInput, meta: { ip?: string }
     phone: maskPhone(phone),
     gstVerified: Boolean(gst),
     emailSent,
-    smsSent,
   };
 };
 
@@ -190,18 +182,6 @@ const sendNotice = async (registration: IRegistration, reason: NonNullable<IRegi
   return accepted;
 };
 
-const sendOtp = async (registration: IRegistration): Promise<boolean> => {
-  const code = crypto.randomInt(0, 1_000_000).toString().padStart(6, '0');
-  await Registration.updateOne(
-    { _id: registration._id },
-    {
-      $set: { 'phoneVerification.codeHash': otpHash(registration._id, code), 'phoneVerification.codeExpiresAt': new Date(Date.now() + OTP_TTL_MS), 'phoneVerification.attempts': 0, 'phoneVerification.lastSentAt': new Date() },
-      $inc: { 'phoneVerification.sendCount': 1 },
-    }
-  );
-  return SmsService.send(`+91${registration.phone}`, `Your Insuraa verification code is ${code}. It expires in 10 minutes. Do not share it.`, 'registration_otp');
-};
-
 /** The pending registration this browser holds, or 404 (expired, finished or unknown). */
 const load = async (registrationToken: string, extraFields = '') => {
   const registration = await Registration.findOne({ tokenHash: sha256(registrationToken), status: 'PENDING' }).select(extraFields);
@@ -217,7 +197,6 @@ export const status = async (registrationToken: string) => {
     email: maskEmail(r.email),
     phone: maskPhone(r.phone),
     emailVerified: Boolean(r.emailVerification.verifiedAt),
-    phoneVerified: Boolean(r.phoneVerification.verifiedAt),
     expiresAt: r.expiresAt,
   };
 };
@@ -229,40 +208,16 @@ export const verifyEmail = async (token: string) => {
   if (!registration.emailVerification.verifiedAt) {
     await Registration.updateOne({ _id: registration._id, 'emailVerification.verifiedAt': null }, { $set: { 'emailVerification.verifiedAt': new Date() } });
   }
-  return { emailVerified: true, phoneVerified: Boolean(registration.phoneVerification?.verifiedAt) };
+  return { emailVerified: true };
 };
 
-export const verifyPhone = async (registrationToken: string, otp: string) => {
-  const r = await load(registrationToken, '+phoneVerification.codeHash');
-  if (r.phoneVerification.verifiedAt) return { phoneVerified: true, emailVerified: Boolean(r.emailVerification.verifiedAt) };
-  if (!r.phoneVerification.codeHash || !r.phoneVerification.codeExpiresAt || r.phoneVerification.codeExpiresAt.getTime() <= Date.now()) {
-    throw ApiError.badRequest('This code has expired. Ask for a new one.', 'OTP_EXPIRED');
-  }
-  // Count the try first (atomically), so parallel guesses can't exceed the limit.
-  const counted = await Registration.findOneAndUpdate(
-    { _id: r._id, 'phoneVerification.attempts': { $lt: OTP_MAX_ATTEMPTS } },
-    { $inc: { 'phoneVerification.attempts': 1 } },
-    { returnDocument: 'after' }
-  ).lean();
-  if (!counted) throw new ApiError(429, 'Too many wrong codes. Ask for a new code.', undefined, 'OTP_LOCKED');
-  const expected = Buffer.from(r.phoneVerification.codeHash, 'hex');
-  const given = Buffer.from(otpHash(r._id, otp), 'hex');
-  if (expected.length !== given.length || !crypto.timingSafeEqual(expected, given)) {
-    const left = OTP_MAX_ATTEMPTS - counted.phoneVerification.attempts;
-    throw ApiError.badRequest(left > 0 ? `That code is not correct. ${left} attempt(s) left.` : 'That code is not correct. Ask for a new code.', 'OTP_INVALID');
-  }
-  await Registration.updateOne({ _id: r._id }, { $set: { 'phoneVerification.verifiedAt': new Date(), 'phoneVerification.codeHash': null } });
-  return { phoneVerified: true, emailVerified: Boolean(r.emailVerification.verifiedAt) };
-};
-
-export const resend = async (registrationToken: string, channel: 'email' | 'sms') => {
+export const resend = async (registrationToken: string) => {
   const r = await load(registrationToken, '+blockedReason');
-  const state = channel === 'email' ? r.emailVerification : r.phoneVerification;
+  const state = r.emailVerification;
   if (state.verifiedAt) return { sent: false, alreadyVerified: true };
   if (state.sendCount >= MAX_SENDS) throw new ApiError(429, 'Too many messages sent for this registration. Please start again later.', undefined, 'RESEND_LIMIT');
   if (state.lastSentAt && Date.now() - state.lastSentAt.getTime() < RESEND_COOLDOWN_MS) throw new ApiError(429, 'Please wait a few seconds before asking again.', undefined, 'RESEND_TOO_SOON');
-  if (!(await allowMessage(channel, channel === 'sms' ? r.phone : r.email))) throw tooMany();
-  if (channel === 'sms') return { sent: await sendOtp(r), alreadyVerified: false };
+  if (!(await allowMessage(r.email))) throw tooMany();
   if (r.blockedReason) {
     // Same answer as a normal resend; the address gets the notice again, never a link.
     await Registration.updateOne({ _id: r._id }, { $set: { 'emailVerification.lastSentAt': new Date() }, $inc: { 'emailVerification.sendCount': 1 } });
@@ -279,9 +234,9 @@ export const resend = async (registrationToken: string, channel: 'email' | 'sms'
  */
 export const complete = async (registrationToken: string): Promise<{ user: IUser; tenant: ITenant; registrationId: Types.ObjectId; provisioned: boolean }> => {
   const r = await load(registrationToken, '+passwordHash');
-  if (r.blockedReason) throw ApiError.badRequest('Verify your email and mobile number first.', 'VERIFICATION_REQUIRED');
-  if (!r.emailVerification.verifiedAt || !r.phoneVerification.verifiedAt) {
-    throw ApiError.badRequest('Verify your email and mobile number first.', 'VERIFICATION_REQUIRED');
+  if (r.blockedReason) throw ApiError.badRequest('Verify your email first.', 'VERIFICATION_REQUIRED');
+  if (!r.emailVerification.verifiedAt) {
+    throw ApiError.badRequest('Verify your email first.', 'VERIFICATION_REQUIRED');
   }
   const provisioned = env.PROVISIONING_MODE !== 'off';
   const result = await withTransaction(async (session) => {

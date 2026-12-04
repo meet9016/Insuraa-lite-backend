@@ -50,7 +50,7 @@ plus `ACTIVE_PAID`, `SUSPENDED` and `PROVISIONING_FAILED`.
 - Nothing is ever deleted automatically. Only a Super Admin can delete a `CLEANUP_ELIGIBLE` client that
   never paid, by typing its name, and only while a background worker runs. The client record stays
   as a `DELETED` tombstone.
-- Self-registration needs a verified email and an SMS code. One trial per email, mobile and GST number.
+- Self-registration verifies the user's email via SMTP. One trial per email, mobile and GST number.
 
 ## Folder structure
 
@@ -71,7 +71,7 @@ src/
       users/ tenants/ memberships/ sessions/ invitations/ plans/ billing/
       tenants/           lifecycle (tenantLifecycle*.ts), allowances, deletion, Super Admin client endpoints
       registrations/     self-service registration + per-phone/email message limits
-      integrations/      SMS, GST and pincode providers (dev outbox / disabled until real ones exist)
+      integrations/      GST and pincode providers (dev-accept / disabled for GST)
       atlas/             Atlas API client, registry, 10-step provisioning, cleanup
       credentials/       encrypted database passwords and Atlas secrets
       email/ audit/      email templates + outbox, audit log
@@ -113,7 +113,7 @@ objects with real state or a lifecycle. Details, tenant vs platform models and t
 | `/api/v1/auth/*` | Everyone | public, or tenant token |
 | `/api/v1/app/*` | Client owner, admins, staff | tenant token + `tenantContext()` (membership, lifecycle access, `X-Tenant-Id` tab check) |
 | `/api/v1/platform/*` | Super Admin | platform token |
-| `/api/dev/outbox`, `/api/dev/sms` | Development only | not mounted in production |
+| `/api/dev/outbox`, `/api/dev/emails` | Development / test only | not mounted in production |
 
 ## Rules for new code
 

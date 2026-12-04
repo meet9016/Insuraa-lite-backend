@@ -123,10 +123,8 @@ const envSchema = z.object({
   LIFECYCLE_JOB_INTERVAL_MS: int('300000').pipe(z.number().min(1000, { message: 'must be at least 1000' })),
   // Shown to blocked companies (e.g. "support@insuraa.com or +91 ..."). Optional.
   SUPPORT_CONTACT: z.string().trim().min(3).max(200).optional(),
-  // Registration verification providers. Development defaults: outbox (SMS readable at
-  // /api/dev/outbox) and dev-accept (format + checksum only). Production defaults: disabled, and
-  // outbox/dev-accept are refused there. Registration stays unavailable until real ones exist.
-  SMS_PROVIDER: z.enum(['outbox', 'disabled'], { message: 'must be outbox or disabled (no real SMS provider is connected yet)' }).optional(),
+  // Registration verification providers. Development default for GST: dev-accept (format + checksum only).
+  // Production default: disabled, and dev-accept is refused there.
   GST_VERIFICATION_PROVIDER: z.enum(['dev-accept', 'disabled'], { message: 'must be dev-accept or disabled (no real GST provider is connected yet)' }).optional(),
   // Pincode lookup: India Post's public API (no key) or disabled (format check only).
   PINCODE_PROVIDER: z.enum(['india-post', 'disabled'], { message: 'must be india-post or disabled' }).default('india-post'),
@@ -212,7 +210,7 @@ const envSchema = z.object({
 
 type RawEnv = z.infer<typeof envSchema>;
 
-export type Env = Omit<RawEnv, 'APP_ENV' | 'PLATFORM_MONGODB_URI' | 'ATLAS_TENANT_ACCESS_CIDRS' | 'SMS_PROVIDER' | 'GST_VERIFICATION_PROVIDER' | 'AI_EXTRACTION_ENABLED' | 'OPENAI_BASE_URL' | 'MALWARE_SCAN_MODE' | 'PUSH_TRANSPORT' | 'SMTP_SECURE' | 'EMAIL_QUEUE_ENABLED' | 'SMTP_FROM_EMAIL'> & {
+export type Env = Omit<RawEnv, 'APP_ENV' | 'PLATFORM_MONGODB_URI' | 'ATLAS_TENANT_ACCESS_CIDRS' | 'GST_VERIFICATION_PROVIDER' | 'AI_EXTRACTION_ENABLED' | 'OPENAI_BASE_URL' | 'MALWARE_SCAN_MODE' | 'PUSH_TRANSPORT' | 'SMTP_SECURE' | 'EMAIL_QUEUE_ENABLED' | 'SMTP_FROM_EMAIL'> & {
   SMTP_SECURE: boolean;
   EMAIL_QUEUE_ENABLED: boolean;
   /** Sender address: SMTP_FROM_EMAIL, else SMTP_USER when that is an email address. */
@@ -227,7 +225,6 @@ export type Env = Omit<RawEnv, 'APP_ENV' | 'PLATFORM_MONGODB_URI' | 'ATLAS_TENAN
   PLATFORM_DB_NAME: string;
   /** Normalized list of a.b.c.d/32 entries; empty when not set. */
   ATLAS_TENANT_ACCESS_CIDRS: string[];
-  SMS_PROVIDER: 'outbox' | 'disabled';
   GST_VERIFICATION_PROVIDER: 'dev-accept' | 'disabled';
 };
 
@@ -387,9 +384,7 @@ export const parseEnv = (source: Record<string, string | undefined>): ParseEnvRe
     add('PROVISIONING_MODE', 'atlas (real Atlas API) needs ATLAS_LIVE_PROVISIONING_APPROVED=true after explicit approval');
   }
   // ---- Registration verification providers ----
-  const smsProvider = data.SMS_PROVIDER ?? (appEnv === 'production' ? 'disabled' : 'outbox');
   const gstProvider = data.GST_VERIFICATION_PROVIDER ?? (appEnv === 'production' ? 'disabled' : 'dev-accept');
-  if (appEnv === 'production' && smsProvider === 'outbox') add('SMS_PROVIDER', 'outbox is for development only and is refused when APP_ENV=production');
   if (appEnv === 'production' && gstProvider === 'dev-accept') add('GST_VERIFICATION_PROVIDER', 'dev-accept is for development only and is refused when APP_ENV=production');
   const scanMode = data.MALWARE_SCAN_MODE ?? (appEnv === 'production' ? 'clamav' : 'dev_skip');
   if (appEnv === 'production' && scanMode === 'dev_skip') add('MALWARE_SCAN_MODE', 'dev_skip is for development only: production must scan customer uploads (clamav)');
@@ -441,7 +436,6 @@ export const parseEnv = (source: Record<string, string | undefined>): ParseEnvRe
       PLATFORM_MONGODB_URI: data.PLATFORM_MONGODB_URI!,
       PLATFORM_DB_NAME: dbName,
       ATLAS_TENANT_ACCESS_CIDRS: cidrs,
-      SMS_PROVIDER: smsProvider,
       GST_VERIFICATION_PROVIDER: gstProvider,
       MALWARE_SCAN_MODE: scanMode,
       PUSH_TRANSPORT: pushTransport,

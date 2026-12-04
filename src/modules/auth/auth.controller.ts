@@ -1,7 +1,7 @@
 /**
  * HTTP handlers for authentication.
  *
- * Client (tenant) authentication (/api/v1/auth): registration (start, status, verify email/phone, resend,
+ * Client (tenant) authentication (/api/v1/auth): registration (start, status, verify email, resend,
  * complete, pincode lookup), login (next: 'app' or 'select_tenant'), select/switch
  * tenant, refresh, logout, logout-all, sessions, me, profile, password change/reset, and the
  * invitation endpoints (preview, accept, decline).
@@ -58,12 +58,8 @@ export const registerVerifyEmail = async (req: Request, res: Response): Promise<
   ApiResponse.success(res, 'Email verified', await RegistrationService.verifyEmail(req.body.token));
 };
 
-export const registerVerifyPhone = async (req: Request, res: Response): Promise<void> => {
-  ApiResponse.success(res, 'Mobile number verified', await RegistrationService.verifyPhone(req.body.registrationToken, req.body.otp));
-};
-
 export const registerResend = async (req: Request, res: Response): Promise<void> => {
-  ApiResponse.success(res, 'Sent again', await RegistrationService.resend(req.body.registrationToken, req.body.channel));
+  ApiResponse.success(res, 'Sent again', await RegistrationService.resend(req.body.registrationToken));
 };
 
 /** Creates the company and its Admin, starts provisioning and signs the Admin in. */

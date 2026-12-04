@@ -1,5 +1,5 @@
 /**
- * Zod schemas for the auth endpoints: login, registration (start, verify email/phone, resend,
+ * Zod schemas for the auth endpoints: login, registration (start, verify email, resend,
  * complete, pincode), select/switch tenant, refresh, profile update and password change.
  */
 import { z } from 'zod';
@@ -42,8 +42,7 @@ export const registerStartSchema = z
 const registrationToken = z.string().min(20).max(200);
 export const registrationTokenSchema = z.object({ registrationToken }).strict();
 export const verifyEmailSchema = z.object({ token: z.string().min(20).max(200) }).strict();
-export const verifyPhoneSchema = z.object({ registrationToken, otp: z.string().regex(/^[0-9]{6}$/, 'Enter the 6-digit code') }).strict();
-export const resendSchema = z.object({ registrationToken, channel: z.enum(['email', 'sms']) }).strict();
+export const resendSchema = z.object({ registrationToken, channel: z.literal('email').default('email') }).strict();
 export const pincodeParams = z.object({ pincode: z.string().regex(/^[1-9][0-9]{5}$/, 'Enter a valid 6-digit pincode') });
 
 export const selectTenantSchema = z.object({

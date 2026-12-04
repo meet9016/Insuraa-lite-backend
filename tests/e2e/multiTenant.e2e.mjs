@@ -82,7 +82,7 @@ const call = async (method, path, { token, body, cookie, headers = {} } = {}) =>
   return { status: res.status, json, cookie: setCookie.map((c) => c.split(';')[0]).join('; ') };
 };
 /** Latest invitation link sent to `to` (development outbox), as its token. */
-/** Company registration over HTTP: start -> email link + SMS code (dev outboxes) -> complete. */
+/** Company registration over HTTP: start -> email link (dev outbox) -> complete. */
 const register = async ({ companyName, name, email, password, phone }) => {
   const start = await call('POST', '/v1/auth/register/start', {
     body: { fullName: name, email, password, companyName, phone, address: { line1: '1 Test Road', pincode: '400001', city: 'Mumbai', state: 'Maharashtra' } },
@@ -91,9 +91,6 @@ const register = async ({ companyName, name, email, password, phone }) => {
   const mail = await fetch(`${base}/dev/outbox?to=${encodeURIComponent(email)}`).then((x) => x.json());
   const emailToken = decodeURIComponent(mail.data.find((m) => m.template === 'email_verification').text.match(/token=([^\s&]+)/)[1]);
   await call('POST', '/v1/auth/register/verify-email', { body: { token: emailToken } });
-  const sms = await fetch(`${base}/dev/sms?to=${phone}`).then((x) => x.json());
-  const otp = sms.data[0].text.match(/\b(\d{6})\b/)[1];
-  await call('POST', '/v1/auth/register/verify-phone', { body: { registrationToken: start.json.data.registrationToken, otp } });
   return call('POST', '/v1/auth/register/complete', { body: { registrationToken: start.json.data.registrationToken } });
 };
 
@@ -150,8 +147,8 @@ try {
   check('/me returns tenant, role, 2 workspaces', me.json.data?.role === 'staff' && me.json.data.workspaces.length === 2, JSON.stringify(me.json));
 
   // Registration → trial.
-  // Test change (registration phase): the one-step POST /signup was replaced by verified registration
-  // (email link + SMS code, dev outboxes). Provisioning is off in this test, so the company is ready
+  // Test change (registration phase): the one-step POST /signup was replaced by email-verified
+  // registration (email link, dev outbox). Provisioning is off in this test, so the company is ready
   // at once on the shared database with its 7-day trial; the same duplicate rules are checked.
   const su = await register({ companyName: 'New Co', name: 'New Owner', email: 'new@co.in', password: 'password123', phone: '9876500001' });
   check('registration creates a company on a 7-day trial', su.status === 201 && su.json.data.tenant.lifecycleState === 'ACTIVE_TRIAL' && su.json.data.tenant.trialDaysLeft === 7 && su.json.data.tenant.entitlements.policies.assigned === 50, JSON.stringify(su.json));

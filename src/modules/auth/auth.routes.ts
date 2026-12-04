@@ -18,7 +18,6 @@ import {
   registerStartSchema,
   registrationTokenSchema,
   verifyEmailSchema,
-  verifyPhoneSchema,
   resendSchema,
   pincodeParams,
   selectTenantSchema,
@@ -37,14 +36,13 @@ const passwordChangeAllowed = authenticate('tenant', { allowPasswordChange: true
 /** Client app auth: /api/v1/auth */
 const router = Router();
 
-// Company registration (7-day trial): details -> verify email + SMS code -> complete. The old
-// one-step /signup was removed: no company exists until both email and phone are verified.
-// Limits: per IP (these middlewares) and per mobile number / email address whatever the IP
+// Company registration (7-day trial): details -> verify email -> complete. The old
+// one-step /signup was removed: no company exists until email is verified.
+// Limits: per IP (these middlewares) and per email address whatever the IP
 // (RegistrationService, registrationThrottle.model.ts).
 router.post('/register/start', registrationStartLimiter, authRateLimiter, validate({ body: registerStartSchema }), asyncHandler(AuthController.registerStart));
 router.post('/register/status', registrationLookupLimiter, validate({ body: registrationTokenSchema }), asyncHandler(AuthController.registerStatus));
 router.post('/register/verify-email', authRateLimiter, validate({ body: verifyEmailSchema }), asyncHandler(AuthController.registerVerifyEmail));
-router.post('/register/verify-phone', authRateLimiter, validate({ body: verifyPhoneSchema }), asyncHandler(AuthController.registerVerifyPhone));
 router.post('/register/resend', authRateLimiter, validate({ body: resendSchema }), asyncHandler(AuthController.registerResend));
 router.post('/register/complete', authRateLimiter, validate({ body: registrationTokenSchema }), asyncHandler(AuthController.registerComplete));
 router.get('/register/pincode/:pincode', registrationLookupLimiter, validate({ params: pincodeParams }), asyncHandler(AuthController.pincode));

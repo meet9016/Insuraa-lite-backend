@@ -1,10 +1,10 @@
 /**
  * Registration model (platform collection `registrations`): a self-service signup that is waiting
- * for its email and phone to be verified. Nothing else (user, company, Atlas resources) exists
- * until it is COMPLETED (registration.service.ts).
+ * for its email to be verified. Nothing else (user, company, Atlas resources) exists until it is
+ * COMPLETED (registration.service.ts).
  *
  * Secrets are stored only as hashes: the registration token (held by the browser), the email
- * link token, the SMS OTP and the chosen password (bcrypt). A pending registration is deleted
+ * link token, and the chosen password (bcrypt). A pending registration is deleted
  * automatically 24 hours after it was started (TTL index); a completed one is kept for audit and
  * as proof that its company was registered (provisioning checks it).
  */
@@ -35,7 +35,6 @@ export interface IRegistration {
   gst?: { number: string; verifiedAt: Date; legalName?: string | null; formatOnly: boolean } | null;
   address: { line1: string; line2?: string; city: string; state: string; country: string; pincode: string };
   emailVerification: { tokenHash: string; sendCount: number; lastSentAt?: Date | null; verifiedAt?: Date | null };
-  phoneVerification: { codeHash?: string | null; codeExpiresAt?: Date | null; attempts: number; sendCount: number; lastSentAt?: Date | null; verifiedAt?: Date | null };
   tenantId?: Types.ObjectId | null;
   completedAt?: Date | null;
   /** Pending registrations are removed at this time (TTL). Cleared when completed. */
@@ -71,14 +70,6 @@ const registrationSchema = new Schema<IRegistration>(
     emailVerification: {
       tokenHash: { type: String, required: true, select: false },
       sendCount: { type: Number, default: 1 },
-      lastSentAt: { type: Date, default: null },
-      verifiedAt: { type: Date, default: null },
-    },
-    phoneVerification: {
-      codeHash: { type: String, default: null, select: false },
-      codeExpiresAt: { type: Date, default: null },
-      attempts: { type: Number, default: 0 },
-      sendCount: { type: Number, default: 0 },
       lastSentAt: { type: Date, default: null },
       verifiedAt: { type: Date, default: null },
     },
