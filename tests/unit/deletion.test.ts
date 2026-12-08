@@ -494,7 +494,11 @@ test('a project already deleted in Atlas (by-ID lookup refused with 403, like re
   const pid = await projectOf(tenant._id);
   // Someone deleted the project (and its cluster) directly in Atlas.
   mock.projects.delete(pid);
-  for (const [key, c] of mock.clusters) if (c.groupId === pid) mock.clusters.delete(key);
+  for (const [key, c] of [...mock.clusters]) {
+    if (c.groupId !== pid) continue;
+    await c.server?.stop({ doCleanup: true, force: true }).catch(() => undefined); // its local mongod too
+    mock.clusters.delete(key);
+  }
   await makeEligible(tenant._id);
   mock.inject({ op: 'getProjectById', status: 403, errorCode: 'USER_CANNOT_ACCESS_GROUP', times: 20 });
   await m.Deletion.request(tenant._id.toString(), tenant.name, superAdmin.toString());
