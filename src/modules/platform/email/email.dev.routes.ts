@@ -23,7 +23,15 @@ import { listTemplates, parseLanguage, preview, sendTest } from './email.preview
 import * as EmailService from './email.service.js';
 import { outbox } from './email.transport.js';
 
-const isLoopback = (req: Request) => ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress ?? '');
+/** Headers a reverse proxy (nginx, Cloudflare, a load balancer) adds when it passes a request on. */
+const PROXY_HEADERS = ['x-forwarded-for', 'x-real-ip', 'forwarded', 'x-forwarded-host', 'cf-connecting-ip', 'true-client-ip'];
+/**
+ * Really from this machine: the connection is loopback AND it did not come through a proxy.
+ * Behind nginx on a server EVERY visitor's connection is loopback (nginx connects from 127.0.0.1),
+ * so the socket address alone let anyone on the internet list email jobs and send test emails.
+ */
+const isLoopback = (req: Request) =>
+  ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress ?? '') && !PROXY_HEADERS.some((h) => req.headers[h] !== undefined);
 const localOnly = (req: Request, res: Response, next: NextFunction) => {
   if (!isLoopback(req)) {
     res.status(403).json({ success: false, message: 'Only available from this computer (localhost).' });
