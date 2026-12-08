@@ -100,9 +100,8 @@ const envSchema = z.object({
   RATE_LIMIT_WINDOW_MS: int('900000'),
   RATE_LIMIT_MAX_REQUESTS: int('1000'),
   AUTH_RATE_LIMIT_MAX_REQUESTS: int('20'),
-  // Registration abuse limits. Per IP: registrations started per hour. Per mobile number and per
-  // email address (whatever the IP): verification messages (SMS codes / confirmation emails) per
-  // hour and per day, across all registrations.
+  // Registration abuse limits. Per IP: registrations started per hour. Per email address
+  // (whatever the IP): confirmation emails per hour and per day, across all registrations.
   REGISTRATION_START_LIMIT_PER_HOUR: int('10'),
   REGISTRATION_MESSAGES_PER_HOUR: int('5'),
   REGISTRATION_MESSAGES_PER_DAY: int('10'),

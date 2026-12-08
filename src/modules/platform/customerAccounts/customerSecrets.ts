@@ -5,8 +5,7 @@
  * - Link token: 32 random bytes, base64url (shown only inside the emailed link).
  * - Invitation code: 10 characters of Crockford base32 (no I, L, O, U), shown as XXXX-XXXX-XX;
  *   normalizeCode() accepts lower case, spaces/dashes and the usual look-alikes (O→0, I/L→1).
- * - OTP: 6 digits, HMAC-SHA256 keyed with JWT_SECRET and bound to the record id (same scheme as the
- *   registration SMS codes), so a code from one invitation never fits another.
+ * - OTP: 6 digits, HMAC-SHA256 keyed with JWT_SECRET and bound to the record id so a code from one invitation never fits another.
  */
 import crypto from 'node:crypto';
 import { Types } from 'mongoose';
