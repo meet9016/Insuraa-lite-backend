@@ -488,3 +488,47 @@ test('#10 a Super Admin-created client gets the trial length chosen at creation,
   const lc7 = (await m.Tenant.findById(plain._id).lean())!.lifecycle;
   assert.equal(Math.round((lc7.trialEndsAt!.getTime() - lc7.trialStartedAt!.getTime()) / DAY), 7);
 });
+
+test('a project already deleted in Atlas (by-ID lookup refused with 403, like real Atlas): deletion still finishes', async () => {
+  const { tenant } = await provisionedClient();
+  const pid = await projectOf(tenant._id);
+  // Someone deleted the project (and its cluster) directly in Atlas.
+  mock.projects.delete(pid);
+  for (const [key, c] of mock.clusters) if (c.groupId === pid) mock.clusters.delete(key);
+  await makeEligible(tenant._id);
+  mock.inject({ op: 'getProjectById', status: 403, errorCode: 'USER_CANNOT_ACCESS_GROUP', times: 20 });
+  await m.Deletion.request(tenant._id.toString(), tenant.name, superAdmin.toString());
+  await tick(async () => (await m.Tenant.findById(tenant._id).lean())!.lifecycle.state === 'DELETED');
+  mock.clearFailures();
+  assert.equal(await m.AtlasProject.countDocuments({ tenantId: tenant._id }), 0, 'Insuraa records cleared');
+});
+
+test('by-ID lookup refused but the project is still in the organization: ownership checked and everything deleted', async () => {
+  const { tenant } = await provisionedClient();
+  const pid = await projectOf(tenant._id);
+  await makeEligible(tenant._id);
+  mock.inject({ op: 'getProjectById', status: 403, errorCode: 'USER_CANNOT_ACCESS_GROUP' });
+  await m.Deletion.request(tenant._id.toString(), tenant.name, superAdmin.toString());
+  await tick(async () => (await m.Tenant.findById(tenant._id).lean())!.lifecycle.state === 'DELETED');
+  assert.ok(!mock.projects.has(pid) && ![...mock.clusters.values()].some((c) => c.groupId === pid), 'project and cluster deleted');
+});
+
+test('a real Atlas permission problem stops at step 1 with Atlas\'s reason in the audit trail; nothing deleted', async () => {
+  const { tenant } = await provisionedClient();
+  const pid = await projectOf(tenant._id);
+  await makeEligible(tenant._id);
+  mock.inject({ op: 'getProjectById', status: 403, errorCode: 'IP_ADDRESS_NOT_ON_ACCESS_LIST' }, { op: 'listOrgProjects', status: 403, errorCode: 'IP_ADDRESS_NOT_ON_ACCESS_LIST' });
+  await m.Deletion.request(tenant._id.toString(), tenant.name, superAdmin.toString());
+  await tick(async () => {
+    const t = (await m.Tenant.findById(tenant._id).lean())!;
+    return t.lifecycle.deletion?.nextAttemptAt === null && !!t.lifecycle.deletion?.errorCode;
+  });
+  const stopped = (await m.Tenant.findById(tenant._id).lean())!;
+  assert.equal(stopped.lifecycle.deletion?.errorCode, 'ATLAS_FORBIDDEN');
+  assert.equal(stopped.lifecycle.deletion?.step, 'VERIFY_OWNERSHIP');
+  assert.ok(mock.projects.has(pid), 'nothing deleted');
+  const failed = (await m.TenantService.auditTrail(tenant._id.toString(), 'deletion', 100)).find((e) => e.action === 'tenant.deletion.step_failed')!;
+  assert.equal((failed.metadata.atlas as { code?: string }).code, 'IP_ADDRESS_NOT_ON_ACCESS_LIST');
+  await m.Deletion.retry(tenant._id.toString(), superAdmin.toString());
+  await tick(async () => (await m.Tenant.findById(tenant._id).lean())!.lifecycle.state === 'DELETED');
+});

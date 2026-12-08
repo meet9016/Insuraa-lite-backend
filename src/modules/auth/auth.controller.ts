@@ -47,7 +47,7 @@ export const switchTenant = async (req: Request, res: Response): Promise<void> =
 };
 
 export const registerStart = async (req: Request, res: Response): Promise<void> => {
-  ApiResponse.created(res, 'Check your email and phone to verify them.', await RegistrationService.start(req.body, { ip: req.ip }));
+  ApiResponse.created(res, 'We emailed you a confirmation link. Open it to verify your email.', await RegistrationService.start(req.body, { ip: req.ip }));
 };
 
 export const registerStatus = async (req: Request, res: Response): Promise<void> => {

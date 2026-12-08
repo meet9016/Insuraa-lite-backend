@@ -80,7 +80,7 @@ const assertAvailable = () => {
 const duplicate = (message: string, code: string) => ApiError.conflict(message, code);
 
 const HOUR_MS = 60 * 60 * 1000;
-const tooMany = () => new ApiError(429, 'Too many verification messages were requested for this email or mobile number. Please try again later.', undefined, 'VERIFICATION_LIMIT');
+const tooMany = () => new ApiError(429, 'Too many confirmation emails were requested for this email address. Please try again later.', undefined, 'VERIFICATION_LIMIT');
 
 /** One more email to this email address, within the per-hour and per-day limits (any IP, any registration). */
 const allowMessage = async (address: string): Promise<boolean> =>

@@ -13,7 +13,7 @@
  * runJob() -> steps 1..10 -> client READY (the trial starts). Both paths use exactly these steps.
  *
  * Super Admin actions: retry(), markForReview(), cleanup(). Provisioning may be started only by an
- * active Super Admin, or by a COMPLETED registration for its own company (email and phone verified,
+ * active Super Admin, or by a COMPLETED registration for its own company (email verified,
  * checked in the database). Unverified signups never create Atlas resources. Only the configured
  * organization (ATLAS_ORG_ID) is used.
  *
@@ -45,7 +45,7 @@ export { ProvisioningError } from './provisioning/errors.js';
 /** Only an active Super Admin, or this company's own completed registration, may start provisioning. */
 const assertMayProvision = async (actor: IAuditLog['actor'], tenantId: Types.ObjectId) => {
   const superAdmin = actor.kind === 'user' && !!actor.id && Types.ObjectId.isValid(actor.id) && !!(await User.exists({ _id: actor.id, isSuperAdmin: true, status: 'active' }));
-  // A completed (email- and phone-verified) registration may provision ITS OWN company, once.
+  // A completed (email-verified) registration may provision ITS OWN company, once.
   const registration = actor.kind === 'system' && typeof actor.id === 'string' && actor.id.startsWith('registration:') && (await RegistrationService.isCompletedFor(actor.id.slice('registration:'.length), tenantId));
   const allowed = superAdmin || registration;
   if (!allowed) throw ApiError.forbidden('Only a Super Admin can start provisioning.', 'PROVISIONING_NOT_ALLOWED');

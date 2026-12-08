@@ -311,13 +311,30 @@ export class AtlasClient {
    * "not created yet" from "not allowed". Reads at most 5 pages of 500 projects.
    */
   async findProjectInOrganization(orgId: string, name: string): Promise<AtlasProjectInfo | null> {
+    return (await this.findInOrganization(orgId, (p) => p.name === name)) ?? null;
+  }
+
+  /**
+   * Finds a project by ID in one organization (same listing as above). Used when Atlas refuses a
+   * direct GET /groups/:id with 401/403: real Atlas answers that way for a project that was already
+   * deleted, so the listing tells "gone" (null) from "really not allowed" (the listing fails too).
+   */
+  async findProjectInOrganizationById(orgId: string, projectId: string): Promise<AtlasProjectInfo | null> {
+    const found = await this.findInOrganization(orgId, (p) => p.id === projectId);
+    // Not all projects could be read: never conclude "gone" from a partial list.
+    if (found === undefined) throw new AtlasApiError('ATLAS_INVALID_RESPONSE', 'Too many projects in the organization to confirm this project is gone.');
+    return found;
+  }
+
+  /** The match, null when the whole organization was read without one, undefined when it has too many projects to read. */
+  private async findInOrganization(orgId: string, match: (p: { id: string; name: string }) => boolean): Promise<AtlasProjectInfo | null | undefined> {
     for (let page = 1; page <= 5; page++) {
       const list = (await this.request('GET', `/orgs/${encodeURIComponent(orgId)}/groups?itemsPerPage=500&pageNum=${page}&includeCount=true`, { schema: orgProjectListSchema }))!;
-      const hit = list.results.find((p) => p.name === name);
+      const hit = list.results.find(match);
       if (hit) return { id: hit.id, name: hit.name, orgId: hit.orgId ?? orgId, tags: hit.tags };
       if (list.results.length < 500 || (list.totalCount !== undefined && page * 500 >= list.totalCount)) return null;
     }
-    return null;
+    return undefined;
   }
 
   /** Not used by provisioning (see findProjectInOrganization). */

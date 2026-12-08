@@ -260,6 +260,6 @@ export const runDeletion = async (tenantId: Types.ObjectId, stillOwner: () => Pr
       // No next attempt = stopped: waits for a Super Admin's "Retry deletion".
       'lifecycle.deletion.nextAttemptAt': retry ? new Date(Date.now() + Math.min(15 * 60_000, env.PROVISIONING_RETRY_BASE_MS * 2 ** (attempts - 1))) : null,
     });
-    await AuditService.record({ actor: WORKER, action: 'tenant.deletion.step_failed', resourceType: 'Tenant', resourceId: tenantId.toString(), metadata: { step, errorCode: safeCode(error.code), attempts, willRetry: retry } });
+    await AuditService.record({ actor: WORKER, action: 'tenant.deletion.step_failed', resourceType: 'Tenant', resourceId: tenantId.toString(), metadata: { step, errorCode: safeCode(error.code), attempts, willRetry: retry, ...(error.atlas ? { atlas: error.atlas } : {}) } });
   }
 };

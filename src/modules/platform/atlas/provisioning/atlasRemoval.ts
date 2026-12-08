@@ -4,6 +4,8 @@
  *   - permanent deletion of a client confirmed by a Super Admin (tenants/tenantDeletion.service.ts).
  *
  *   VERIFY_OWNERSHIP     Atlas confirms organization + name + (insuraaTenant tag OR Insuraa created it).
+ *                        A project Atlas no longer has (also when its by-ID lookup is refused with
+ *                        401/403 and the organization's list doesn't show it) -> CLEAR_REGISTRY.
  *                        Otherwise stop: CLEANUP_OWNERSHIP_UNVERIFIED, nothing deleted.
  *   DELETE_DB_USER
  *   DELETE_CLUSTER       Atlas deletes clusters slowly, so...
@@ -21,7 +23,7 @@ import { Types } from 'mongoose';
 import { tenantConnections } from '../../../../core/db/tenantConnections.js';
 import * as CredentialService from '../../credentials/credential.service.js';
 import { Tenant } from '../../tenants/tenant.model.js';
-import { AtlasApiError } from '../atlasClient.js';
+import { AtlasApiError, AtlasClient, AtlasProjectInfo } from '../atlasClient.js';
 import { AtlasProject } from '../atlasProject.model.js';
 import { AtlasCluster } from '../atlasCluster.model.js';
 import { ProvisioningError } from './errors.js';
@@ -40,6 +42,27 @@ export interface RemovalOptions {
   timeoutMs: number;
   /** Permanent deletion: also unlink a client whose workspace was READY. */
   includeReadyClient: boolean;
+}
+
+/**
+ * The project as Atlas sees it, or null when Atlas no longer has it in this organization.
+ * Real Atlas often answers GET /groups/:id for a project that was already deleted (e.g. by hand in
+ * the Atlas UI) with 401/403 instead of 404, which used to stop every deletion at step 1 with
+ * ATLAS_FORBIDDEN. On 401/403 the organization's project list decides: not listed = gone; listed =
+ * its details are used for the ownership check. If the listing is refused too (real permission or
+ * API access-list problem), the original error is thrown, with Atlas's reason kept.
+ */
+async function lookUpProject(atlas: { client: AtlasClient; atlasOrgId: string }, atlasProjectId: string): Promise<AtlasProjectInfo | null> {
+  try {
+    return await atlas.client.getProject(atlasProjectId);
+  } catch (e) {
+    if (!(e instanceof AtlasApiError && (e.code === 'ATLAS_FORBIDDEN' || e.code === 'ATLAS_UNAUTHORIZED'))) throw e;
+    try {
+      return await atlas.client.findProjectInOrganizationById(atlas.atlasOrgId, atlasProjectId);
+    } catch {
+      throw e;
+    }
+  }
 }
 
 /** 'done' = Atlas and Insuraa's records are clear; 'wait' = Atlas is still deleting; 'lost' = lease lost. */
@@ -65,7 +88,7 @@ export async function removeAtlasResources(o: RemovalOptions): Promise<'done' | 
       break;
     }
     if (step === 'VERIFY_OWNERSHIP') {
-      const info = await atlas.client.getProject(atlasProjectId);
+      const info = await lookUpProject(atlas, atlasProjectId);
       if (!info) {
         await go('CLEAR_REGISTRY'); // already gone
         continue;
