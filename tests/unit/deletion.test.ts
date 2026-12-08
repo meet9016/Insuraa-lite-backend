@@ -532,3 +532,23 @@ test('a real Atlas permission problem stops at step 1 with Atlas\'s reason in th
   await m.Deletion.retry(tenant._id.toString(), superAdmin.toString());
   await tick(async () => (await m.Tenant.findById(tenant._id).lean())!.lifecycle.state === 'DELETED');
 });
+
+test('"Retry deletion" a day after the request gets a fresh time limit (no instant CLEANUP_TIMEOUT)', async () => {
+  const { tenant } = await provisionedClient();
+  await makeEligible(tenant._id);
+  mock.inject({ op: 'getProjectById', status: 403, errorCode: 'IP_ADDRESS_NOT_ON_ACCESS_LIST' }, { op: 'listOrgProjects', status: 403, errorCode: 'IP_ADDRESS_NOT_ON_ACCESS_LIST' });
+  await m.Deletion.request(tenant._id.toString(), tenant.name, superAdmin.toString());
+  await tick(async () => {
+    const t = (await m.Tenant.findById(tenant._id).lean())!;
+    return t.lifecycle.deletion?.nextAttemptAt === null && !!t.lifecycle.deletion?.errorCode;
+  });
+  // The Super Admin comes back a day later (the request is older than the 6-hour limit).
+  const dayAgo = new Date(Date.now() - DAY);
+  await m.Tenant.updateOne({ _id: tenant._id }, { $set: { 'lifecycle.deletion.requestedAt': dayAgo, 'lifecycle.deletion.runStartedAt': dayAgo } });
+  await m.Deletion.retry(tenant._id.toString(), superAdmin.toString());
+  await tick(async () => {
+    const t = (await m.Tenant.findById(tenant._id).lean())!;
+    assert.notEqual(t.lifecycle.deletion?.errorCode, 'CLEANUP_TIMEOUT');
+    return t.lifecycle.state === 'DELETED';
+  });
+});

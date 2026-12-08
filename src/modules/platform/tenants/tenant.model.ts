@@ -60,6 +60,8 @@ export interface TenantEntitlements {
 export interface TenantDeletion {
   requestedAt?: Date | null;
   requestedBy?: Types.ObjectId | null;
+  /** When the current run started (the request, or the latest "Retry deletion"); the time limit counts from here. */
+  runStartedAt?: Date | null;
   step?: DeletionStep | null;
   attempts: number;
   errorCode?: string | null;
@@ -201,6 +203,7 @@ const tenantSchema = new Schema<ITenant>(
       deletion: {
         requestedAt: { type: Date, default: null },
         requestedBy: { type: Schema.Types.ObjectId, ref: 'User', default: null },
+        runStartedAt: { type: Date, default: null },
         step: { type: String, enum: [...DELETION_STEPS, null], default: null },
         attempts: { type: Number, default: 0, min: 0 },
         errorCode: { type: String, default: null, match: /^[A-Z][A-Z0-9_]{1,63}$/ },

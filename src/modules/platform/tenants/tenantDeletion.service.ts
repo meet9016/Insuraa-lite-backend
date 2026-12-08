@@ -112,7 +112,7 @@ export const request = async (tenantId: string, confirmName: string, actorId: st
     reason: 'Permanent deletion confirmed by Super Admin',
     action: 'tenant.deletion.requested',
     set: {
-      'lifecycle.deletion': { requestedAt: now, requestedBy: new Types.ObjectId(actorId), step: 'VERIFY_OWNERSHIP', attempts: 0, errorCode: null, nextAttemptAt: now, completedAt: null, lease: { owner: null, expiresAt: null } },
+      'lifecycle.deletion': { requestedAt: now, runStartedAt: now, requestedBy: new Types.ObjectId(actorId), step: 'VERIFY_OWNERSHIP', attempts: 0, errorCode: null, nextAttemptAt: now, completedAt: null, lease: { owner: null, expiresAt: null } },
     },
   }).catch((error) => {
     if ((error as { code?: string }).code === 'INVALID_LIFECYCLE_TRANSITION') throw ApiError.conflict('This client is already being deleted.', 'DELETION_ALREADY_STARTED');
@@ -128,7 +128,7 @@ export const retry = async (tenantId: string, actorId: string): Promise<ITenant>
   if (!Types.ObjectId.isValid(tenantId)) throw ApiError.badRequest('Invalid client id.');
   const updated = await Tenant.findOneAndUpdate(
     { _id: tenantId, 'lifecycle.state': 'DELETION_IN_PROGRESS', 'lifecycle.deletion.nextAttemptAt': null },
-    { $set: { 'lifecycle.deletion.attempts': 0, 'lifecycle.deletion.errorCode': null, 'lifecycle.deletion.nextAttemptAt': new Date(), 'lifecycle.deletion.lease': { owner: null, expiresAt: null } } },
+    { $set: { 'lifecycle.deletion.attempts': 0, 'lifecycle.deletion.errorCode': null, 'lifecycle.deletion.nextAttemptAt': new Date(), 'lifecycle.deletion.runStartedAt': new Date(), 'lifecycle.deletion.lease': { owner: null, expiresAt: null } } },
     { returnDocument: 'after' }
   ).lean();
   if (!updated) throw ApiError.conflict('Only a deletion that stopped on an error can be retried.', 'DELETION_NOT_STOPPED');
@@ -166,7 +166,9 @@ export const runDeletion = async (tenantId: Types.ObjectId, stillOwner: () => Pr
         step,
         setStep,
         stillOwner,
-        startedAt: deletion.requestedAt ?? new Date(),
+        // Counted from the current run, not the first request: a retry a day later gets its own
+        // time limit (it used to fail at once with CLEANUP_TIMEOUT, before any Atlas call).
+        startedAt: deletion.runStartedAt ?? deletion.requestedAt ?? new Date(),
         timeoutMs: DELETION_TIMEOUT_MS,
         includeReadyClient: true,
       });
