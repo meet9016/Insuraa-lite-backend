@@ -5,6 +5,7 @@
  */
 import { z } from 'zod';
 import { objectId } from '../../../core/validation/common.js';
+import { storedMobile } from '../../../core/validation/fields.js';
 import { clientListFilters } from '../crm/crm.validation.js';
 
 /** Search, lifecycle state and the CRM filters / sorts (crm.validation.ts clientListFilters). */
@@ -12,8 +13,16 @@ export const listTenantsQuery = clientListFilters;
 
 export const createTenantSchema = z.object({
   companyName: z.string().min(2).max(150),
-  phone: z.string().optional(),
-  gstNumber: z.string().max(20).optional(),
+  // A 10-digit Indian mobile (stored as digits) or empty; free text such as "solar" is refused.
+  phone: storedMobile.optional().transform((v) => v || undefined),
+  // Same GSTIN format as self-registration, or empty.
+  gstNumber: z
+    .string()
+    .trim()
+    .toUpperCase()
+    .regex(/^$|^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/, 'Enter a valid 15-character GSTIN')
+    .optional()
+    .transform((v) => v || undefined),
   // The owner is invited by email and chooses their own password; none is accepted here.
   owner: z
     .object({
