@@ -6,12 +6,15 @@
  * what staff may see. Policy PDFs read by Insuraa stay on policy.documents and are listed next to
  * these, never copied. The file itself is in the private document store; storageKey never leaves the
  * server. Deleting keeps the record (deletedAt); the file is purged after the retention period.
+ * location: absent = the server disk (storageKey); google_drive = the agency's own Google Drive
+ * (after the background copy verified it; platform/storage). driveSync: a copy waiting or failed.
  * Registered per tenant connection (core/db/tenantModels.ts).
  */
 import { Schema, Types } from 'mongoose';
 import { tenantScopePlugin } from '../../../core/db/tenantScope.plugin.js';
+import { DriveSync, driveSyncSchema, locationSchema } from '../../platform/storage/googleDrive/storageSchemas.js';
 
-export const FILE_CATEGORIES = ['KYC', 'Identity', 'Policy Document', 'Policy Schedule', 'Endorsement', 'Proposal', 'Receipt', 'Medical', 'Other'] as const;
+export const FILE_CATEGORIES = ['KYC', 'Identity', 'Policy Document', 'Policy Schedule', 'Endorsement', 'Proposal', 'Receipt', 'Medical', 'Claim', 'Other'] as const;
 export type FileCategory = (typeof FILE_CATEGORIES)[number];
 
 export interface ICustomerFile {
@@ -32,6 +35,8 @@ export interface ICustomerFile {
   deletedAt?: Date | null;
   purgeAfter?: Date | null;
   purgedAt?: Date | null;
+  location?: { provider: 'local' | 'google_drive'; accountId?: Types.ObjectId | null; fileId?: string | null; folderId?: string | null; md5?: string | null } | null;
+  driveSync?: DriveSync | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -54,6 +59,8 @@ export const customerFileSchema = new Schema<ICustomerFile>(
     deletedAt: { type: Date, default: null },
     purgeAfter: { type: Date, default: null },
     purgedAt: { type: Date, default: null },
+    location: { type: locationSchema, default: undefined },
+    driveSync: { type: driveSyncSchema, default: undefined },
   },
   { timestamps: true, toJSON: { versionKey: false } }
 );
@@ -61,3 +68,5 @@ export const customerFileSchema = new Schema<ICustomerFile>(
 customerFileSchema.plugin(tenantScopePlugin);
 customerFileSchema.index({ tenantId: 1, customerId: 1, deletedAt: 1, createdAt: -1 });
 customerFileSchema.index({ tenantId: 1, policyId: 1, deletedAt: 1 });
+// Google Drive copy job (driveDocuments.ts due): only documents waiting for a copy are in this index.
+customerFileSchema.index({ tenantId: 1, 'driveSync.state': 1, 'driveSync.nextAttemptAt': 1 }, { partialFilterExpression: { 'driveSync.state': { $exists: true } } });

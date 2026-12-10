@@ -24,6 +24,9 @@ import { escapeRegex } from '../../../core/validation/common.js';
 import * as AuditService from '../../platform/audit/audit.service.js';
 import { assertObjectId, currentAgentId } from '../policies/policyAccess.js';
 import { getDocumentStore } from '../policies/policyDocuments.js';
+import { queueForDrive } from '../../platform/storage/driveDocuments.js';
+import { openStored } from '../../platform/storage/documentStorage.js';
+import { assertCleanUpload } from '../vault/vault.storage.js';
 import { agentRefs } from '../agents/agent.directory.js';
 import { ICommission } from './commission.model.js';
 import { agencyExpected, agentPayable, agencyExpectedExpr, agencyReceivedExpr, agentPaidExpr, agentPayableExpr, ledgerOf } from './commission.ledger.js';
@@ -333,10 +336,13 @@ export const attach = async (id: string, file: { path: string; originalname: str
     const handle = await fsp.open(file.path, 'r');
     const { buffer, bytesRead } = await handle.read(Buffer.alloc(1024), 0, 1024, 0).finally(() => handle.close());
     if (!buffer.subarray(0, bytesRead).includes(Buffer.from('%PDF-'))) throw ApiError.badRequest('Attach a PDF file.', 'NOT_A_PDF');
+    await assertCleanUpload(file.path);
     const tenantId = getContext()!.tenantId!.toString();
     const documentId = await getDocumentStore().saveCopy(tenantId, file.path);
     const fileName = file.originalname.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 200) || 'payment.pdf';
-    await CommissionPayment.updateOne({ _id: payment._id }, { $set: { attachment: { documentId, fileName, sizeBytes: file.size } }, $push: { history: { at: new Date(), by: actorId, action: 'attachment', from: payment.attachment?.fileName ?? null, to: fileName } } });
+    // Google Drive (when connected): kept on the server and queued for the background copy.
+    const driveSync = await queueForDrive('commission_attachment');
+    await CommissionPayment.updateOne({ _id: payment._id }, { $set: { attachment: { documentId, fileName, sizeBytes: file.size, ...(driveSync ? { driveSync } : {}) } }, $push: { history: { at: new Date(), by: actorId, action: 'attachment', from: payment.attachment?.fileName ?? null, to: fileName } } });
     // An earlier file stays stored: the payment's history refers to it.
     await audit(actorId, 'attachment_added', payment._id);
     return get(id);
@@ -349,7 +355,8 @@ export const attachment = async (id: string) => {
   assertObjectId(id, 'payment');
   const row = await tenantModels().CommissionPayment.findOne({ _id: new Types.ObjectId(id), ...paymentScope() }).select('attachment').lean();
   if (!row?.attachment) throw ApiError.notFound('No attachment on this payment.');
-  const stream = await getDocumentStore().open(getContext()!.tenantId!.toString(), row.attachment.documentId);
+  const att = row.attachment;
+  const stream = await openStored(att, att.documentId, () => getDocumentStore().open(getContext()!.tenantId!.toString(), att.documentId));
   if (!stream) throw ApiError.notFound('The attachment is no longer available.');
   return { stream, fileName: row.attachment.fileName };
 };

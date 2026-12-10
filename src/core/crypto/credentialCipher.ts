@@ -31,7 +31,14 @@ const TAG_BYTES = 16;
 /** Changing the AAD layout needs a new value here, so old records are recognisable. */
 const AAD_FORMAT = 'insuraa-credential-v1';
 
-export const CREDENTIAL_PURPOSES = ['tenant-db-password', 'atlas-service-account-secret'] as const;
+/**
+ * google-drive-refresh-token: a tenant's Google Drive OAuth refresh token (compliance-gated scaffold,
+ * modules/platform/storage/googleDrive). ownerId is `<tenantId>:<storageAccountId>`, so the AAD binds
+ * the token to one tenant AND one connected account.
+ * google-drive-oauth-verifier: the PKCE verifier of a pending Google connection (10 minutes, single
+ * use; ownerId `state:<sha256 of the state>`), stored in oauthstates, never in credentials.
+ */
+export const CREDENTIAL_PURPOSES = ['tenant-db-password', 'atlas-service-account-secret', 'google-drive-refresh-token', 'google-drive-oauth-verifier'] as const;
 export type CredentialPurpose = (typeof CREDENTIAL_PURPOSES)[number];
 
 /** Who a credential belongs to and what it is for; part of the AAD. */

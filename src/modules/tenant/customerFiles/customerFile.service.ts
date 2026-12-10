@@ -2,10 +2,15 @@
  * Files the agency keeps about a customer (customerFile.model.ts).
  *
  * - Upload: the same content checks and malware scan as the customer vault (vault.storage.ts). Unlike
- *   there, a scanner that fails refuses the file: nothing here is kept without a passed scan.
+ *   there, a scanner that fails refuses the file: nothing here is kept without a passed scan (unless
+ *   MALWARE_SCAN_MODE=off, where nothing is scanned).
  * - list() also returns the PDFs attached to the customer's policies (source 'policy'): one place for
  *   everything, without copying. They are opened through the policy document endpoint.
  * - Who may see a file: customers/customerRecords.ts. People delete their own; admins any.
+ * - Google Drive (platform/storage): when the agency connected its Google account, a new upload is
+ *   saved on the server as always and queued (driveSync) for the background copy to the agency's
+ *   Drive; it opens from wherever its record says (`storage` in lists: server / drive / copying).
+ *   Existing files are never moved.
  */
 import { Types } from 'mongoose';
 import { env } from '../../../config/env.js';
@@ -18,6 +23,8 @@ import * as AuditService from '../../platform/audit/audit.service.js';
 import { policyScope } from '../policies/policyAccess.js';
 import { accessibleCustomer, customerPolicy, recordScope } from '../customers/customerRecords.js';
 import { cleanName, getScanner, getVaultStore, inspectUpload } from '../vault/vault.storage.js';
+import { queueForDrive, storageBadge } from '../../platform/storage/driveDocuments.js';
+import { openStored } from '../../platform/storage/documentStorage.js';
 import { FileCategory, ICustomerFile } from './customerFile.model.js';
 
 export interface FileActor {
@@ -48,6 +55,7 @@ const present = async (rows: ICustomerFile[]) => {
     uploadedBy: f.createdBy as unknown as Person,
     uploadedAt: f.createdAt,
     mine: rows[i].createdBy.toString() === me,
+    storage: storageBadge(rows[i]),
   }));
 };
 
@@ -75,6 +83,7 @@ export const list = async (customerId: string, q: { policyId?: string }) => {
     uploadedBy: uploaders[i].by as Person,
     uploadedAt: d.uploadedAt,
     mine: false,
+    storage: storageBadge(d),
   }));
   return [...(await present(rows as ICustomerFile[])), ...policyFiles].sort((a, b) => b.uploadedAt.getTime() - a.uploadedAt.getTime());
 };
@@ -87,6 +96,7 @@ export const upload = async (customerId: string, file: { path: string; originaln
   if (scan === 'infected') throw new ApiError(422, 'This file was blocked by the security scan.', undefined, 'FILE_BLOCKED');
   if (scan === 'error') throw ApiError.serviceUnavailable('The file could not be checked for viruses. Try again in a moment.', 'SCAN_UNAVAILABLE');
   const _id = new Types.ObjectId();
+  const driveSync = await queueForDrive('agency_customer_file');
   const storageKey = await getVaultStore().put({ tenantId: getTenantId()!.toString(), customerId: customer._id.toString(), documentId: _id.toString(), versionId: new Types.ObjectId().toString() }, file.path);
   let doc;
   try {
@@ -99,6 +109,7 @@ export const upload = async (customerId: string, file: { path: string; originaln
       documentDate: input.documentDate ? new Date(input.documentDate) : null,
       storageKey,
       ...info,
+      ...(driveSync ? { driveSync } : {}),
       createdBy: actor.userId,
       updatedBy: actor.userId,
     });
@@ -121,7 +132,7 @@ const EXT: Record<string, string> = { 'application/pdf': '.pdf', 'image/jpeg': '
 
 export const open = async (customerId: string, fileId: string) => {
   const file = await load(customerId, fileId);
-  const stream = await getVaultStore().open(file.storageKey);
+  const stream = await openStored(file, file._id.toString(), () => getVaultStore().open(file.storageKey));
   if (!stream) throw ApiError.notFound('Document file not found');
   const fileName = /\.(pdf|jpe?g|png)$/i.test(file.name) ? file.name : `${file.name}${EXT[file.mimeType] ?? ''}`;
   return { stream, mimeType: file.mimeType, sizeBytes: file.sizeBytes, fileName };

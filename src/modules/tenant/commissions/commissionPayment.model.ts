@@ -12,6 +12,7 @@
  * Money is integer paise.
  */
 import { Schema, Types } from 'mongoose';
+import { DriveSync, driveSyncSchema, locationSchema } from '../../platform/storage/googleDrive/storageSchemas.js';
 import { tenantScopePlugin } from '../../../core/db/tenantScope.plugin.js';
 import { historyEntrySchema, HistoryEntry } from '../policies/policy.model.js';
 
@@ -37,7 +38,7 @@ export interface ICommissionPayment {
   transactionRef?: string | null;
   bankRef?: string | null;
   notes?: string | null;
-  attachment?: { documentId: string; fileName: string; sizeBytes: number } | null;
+  attachment?: { documentId: string; fileName: string; sizeBytes: number; location?: { provider: 'local' | 'google_drive'; accountId?: Types.ObjectId | null; fileId?: string | null; folderId?: string | null; md5?: string | null } | null; driveSync?: DriveSync | null } | null;
   state: (typeof RECORD_STATES)[number];
   reversedAt?: Date | null;
   reversedBy?: Types.ObjectId | null;
@@ -86,7 +87,8 @@ export const commissionPaymentSchema = new Schema<ICommissionPayment>(
     transactionRef: { type: String, trim: true, maxlength: 120, default: null },
     bankRef: { type: String, trim: true, maxlength: 120, default: null },
     notes: { type: String, trim: true, maxlength: 1000, default: null },
-    attachment: { type: new Schema({ documentId: String, fileName: String, sizeBytes: Number }, { _id: false }), default: null },
+    // location / driveSync: see platform/storage (absent = the server's document store).
+    attachment: { type: new Schema({ documentId: String, fileName: String, sizeBytes: Number, location: { type: locationSchema, default: undefined }, driveSync: { type: driveSyncSchema, default: undefined } }, { _id: false }), default: null },
     state: { type: String, enum: RECORD_STATES, default: 'Active' },
     reversedAt: { type: Date, default: null },
     reversedBy: { type: Schema.Types.ObjectId, default: null },
@@ -101,6 +103,8 @@ commissionPaymentSchema.index({ tenantId: 1, reference: 1 }, { unique: true });
 commissionPaymentSchema.index({ tenantId: 1, idempotencyKey: 1 }, { unique: true });
 commissionPaymentSchema.index({ tenantId: 1, direction: 1, paymentDate: -1 });
 commissionPaymentSchema.index({ tenantId: 1, agentId: 1, paymentDate: -1 });
+// Google Drive copy job: payment proofs waiting for a copy.
+commissionPaymentSchema.index({ tenantId: 1, 'attachment.driveSync.state': 1 }, { partialFilterExpression: { 'attachment.driveSync.state': { $exists: true } } });
 
 export const commissionAllocationSchema = new Schema<ICommissionAllocation>(
   {

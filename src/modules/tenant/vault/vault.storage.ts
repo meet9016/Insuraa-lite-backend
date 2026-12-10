@@ -225,13 +225,21 @@ export const cleanName = (name: string) =>
 
 export interface MalwareScanner {
   readonly name: string;
-  scan(filePath: string): Promise<'clean' | 'infected' | 'error' | 'skipped_dev'>;
+  scan(filePath: string): Promise<'clean' | 'infected' | 'error' | 'skipped_dev' | 'not_scanned'>;
 }
 
 class DevSkipScanner implements MalwareScanner {
   readonly name = 'dev_skip';
   async scan() {
     return 'skipped_dev' as const;
+  }
+}
+
+/** MALWARE_SCAN_MODE=off: the operator chose to run without a virus scanner (no ClamAV on the server). */
+class NoScanScanner implements MalwareScanner {
+  readonly name = 'off';
+  async scan() {
+    return 'not_scanned' as const;
   }
 }
 
@@ -270,7 +278,18 @@ export class ClamAvScanner implements MalwareScanner {
 }
 
 let scanner: MalwareScanner | null = null;
-export const getScanner = (): MalwareScanner => (scanner ??= env.MALWARE_SCAN_MODE === 'clamav' ? new ClamAvScanner() : new DevSkipScanner());
+export const getScanner = (): MalwareScanner => (scanner ??= env.MALWARE_SCAN_MODE === 'clamav' ? new ClamAvScanner() : env.MALWARE_SCAN_MODE === 'off' ? new NoScanScanner() : new DevSkipScanner());
 export const setScanner = (next: MalwareScanner | null) => {
   scanner = next;
+};
+
+/**
+ * For files that are kept without a stored scan status (staff policy PDFs, commission attachments):
+ * refuses an infected file (422 FILE_BLOCKED) and, when the scanner can't answer, the upload too
+ * (503 SCAN_UNAVAILABLE), so an unchecked file is never kept. dev_skip passes (development only).
+ */
+export const assertCleanUpload = async (filePath: string): Promise<void> => {
+  const result = await getScanner().scan(filePath);
+  if (result === 'infected') throw new ApiError(422, 'This file was blocked by the security scan.', undefined, 'FILE_BLOCKED');
+  if (result === 'error') throw ApiError.serviceUnavailable('The file could not be checked for viruses. Try again in a moment.', 'SCAN_UNAVAILABLE');
 };

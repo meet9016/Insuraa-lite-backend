@@ -30,6 +30,9 @@ export interface IUser extends Document {
   /** Increment to invalidate every token this user holds. */
   sessionVersion: number;
   mustChangePassword: boolean;
+  /** Wrong passwords in a row; LOGIN_LOCK_AFTER of them lock sign-in (auth.service.ts verifyCredentials). */
+  failedLogins?: number;
+  lockedUntil?: Date | null;
   lastLoginAt?: Date;
   createdAt: Date;
   updatedAt: Date;
@@ -55,6 +58,8 @@ const userSchema = new Schema<IUser>(
     trialUsed: { type: Boolean, default: false },
     sessionVersion: { type: Number, default: 0 },
     mustChangePassword: { type: Boolean, default: false },
+    failedLogins: { type: Number, default: 0, select: false },
+    lockedUntil: { type: Date, default: null, select: false },
     lastLoginAt: { type: Date },
   },
   {
@@ -63,6 +68,8 @@ const userSchema = new Schema<IUser>(
       transform: (_doc, ret: Record<string, unknown>) => {
         delete ret.password;
         delete ret.sessionVersion;
+        delete ret.failedLogins;
+        delete ret.lockedUntil;
         delete ret.__v;
         return ret;
       },

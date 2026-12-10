@@ -70,6 +70,8 @@ export const PERMISSIONS = [
   'billing.read',
   'billing.manage',
   'settings.manage',
+  // Connect / disconnect the agency's Google Drive for document storage (platform/storage).
+  'storage.manage',
 ] as const;
 export type Permission = (typeof PERMISSIONS)[number];
 
@@ -77,7 +79,7 @@ export type Permission = (typeof PERMISSIONS)[number];
 const VIEWER: Permission[] = ['customers.read', 'policies.read', 'policies.export', 'claims.read', 'staff.read', 'team.read', 'followups.read', 'familyGroups.read', 'familyGroups.export', 'reports.export'];
 const STAFF: Permission[] = [...VIEWER, 'customers.create', 'customers.update', 'customers.appInvite', 'documents.request', 'documents.sharedRead', 'customerRequests.read', 'customerRequests.manage', 'policies.create', 'policies.update', 'claims.create', 'claims.update', 'followups.manage', 'familyGroups.manage'];
 const MANAGER: Permission[] = [...STAFF, 'customers.delete', 'policies.delete', 'claims.decide', 'staff.update', 'policies.assign', 'agents.read', 'commissions.read', 'commissions.manage', 'commissions.export'];
-const ADMIN: Permission[] = [...MANAGER, 'team.invite', 'team.manage', 'billing.read', 'settings.manage', 'agents.manage', 'commissions.approve'];
+const ADMIN: Permission[] = [...MANAGER, 'team.invite', 'team.manage', 'billing.read', 'settings.manage', 'storage.manage', 'agents.manage', 'commissions.approve'];
 /** Agents: their own (and their sub-agents') policies, customers, families and follow-ups; their own commission records. */
 const AGENT: Permission[] = ['policies.read', 'policies.create', 'policies.team', 'customers.read', 'customers.create', 'customers.update', 'customers.appInvite', 'documents.request', 'documents.sharedRead', 'customerRequests.read', 'customerRequests.manage', 'familyGroups.read', 'familyGroups.manage', 'followups.read', 'followups.manage', 'commissions.read', 'policies.export', 'familyGroups.export', 'commissions.export', 'reports.export'];
 /** The most an agent can ever hold (an admin may also let them correct their own policies). */
@@ -133,4 +135,5 @@ export const PERMISSION_MODULES: readonly { key: string; label: string; actions:
   { key: 'reports', label: 'Reports', actions: [{ label: 'Export', permissions: ['reports.export'] }] },
   { key: 'billing', label: 'Billing', actions: [{ label: 'View', permissions: ['billing.read'] }] },
   { key: 'settings', label: 'Company settings', actions: [{ label: 'Manage', permissions: ['settings.manage'] }] },
+  { key: 'storage', label: 'Google Drive storage', actions: [{ label: 'Connect and manage', permissions: ['storage.manage'] }] },
 ];

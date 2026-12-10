@@ -41,6 +41,8 @@ import { assertCustomerAccess, familyScope } from '../customers/customerAccess.j
 import { ensureCodes } from '../codes/codes.js';
 import { agentRefs, findAgentEntry } from '../agents/agent.directory.js';
 import * as AuditService from '../../platform/audit/audit.service.js';
+import { queueForDrive } from '../../platform/storage/driveDocuments.js';
+import { openStored, removeStored } from '../../platform/storage/documentStorage.js';
 
 /**
  * Status changes a user can make: only activating a draft. Expired is worked out from the end date
@@ -202,7 +204,9 @@ export const create = async (input: CreatePolicyInput, userId: Types.ObjectId) =
       }
     }
     const job = extraction.job;
-    draft.documents = [{ documentId, fileName: job.file.name, sizeBytes: job.file.sizeBytes, sha256: job.file.sha256, pages: job.pages?.original ?? null, uploadedAt: job.createdAt, uploadedBy: userId }];
+    // Google Drive (when connected): the PDF stays on the server and is queued for the background copy.
+    const driveSync = await queueForDrive('policy_document');
+    draft.documents = [{ documentId, fileName: job.file.name, sizeBytes: job.file.sizeBytes, sha256: job.file.sha256, pages: job.pages?.original ?? null, uploadedAt: job.createdAt, uploadedBy: userId, ...(driveSync ? { driveSync } : {}) }];
     draft.source = { extractionJobId: job._id };
   }
 
@@ -242,7 +246,7 @@ export const document = async (id: string, documentId: string) => {
   const doc = policy?.documents?.find((d) => d.documentId === documentId);
   const tenantId = getContext()?.tenantId;
   if (!policy || !doc || !tenantId) throw ApiError.notFound('Document not found');
-  const stream = await getDocumentStore().open(tenantId.toString(), doc.documentId);
+  const stream = await openStored(doc, doc.documentId, () => getDocumentStore().open(tenantId.toString(), doc.documentId));
   if (!stream) throw ApiError.notFound('Document file not found');
   return { doc, stream };
 };
@@ -586,7 +590,8 @@ export const remove = async (id: string) => {
   await CustomerNote.updateMany({ policyId: policy._id }, { $set: { policyId: null, followUpId: null } }, { timestamps: false });
   await CustomerFile.updateMany({ policyId: policy._id }, { $set: { policyId: null } }, { timestamps: false });
   const tenantId = getContext()?.tenantId;
-  if (tenantId) for (const d of policy.documents ?? []) await getDocumentStore().remove(tenantId.toString(), d.documentId).catch(() => undefined);
+  // Server copies are removed as before; copies in the agency's Google Drive go to its Drive trash.
+  if (tenantId) for (const d of policy.documents ?? []) await removeStored(d, () => getDocumentStore().remove(tenantId.toString(), d.documentId)).catch(() => undefined);
 };
 
 /**

@@ -19,7 +19,8 @@ export const AI_MAX_FILE_BYTES = 20 * 1024 * 1024;
 
 export type AiErrorCode = 'AI_TIMEOUT' | 'AI_UNAVAILABLE' | 'AI_FILE_TOO_LARGE' | 'AI_CONFIG_ERROR' | 'AI_REQUEST_REJECTED' | 'AI_INVALID_RESPONSE' | 'AI_ABORTED';
 export class AiError extends Error {
-  constructor(readonly code: AiErrorCode, readonly retryable = false) {
+  /** Safe diagnostic for server logs only (OpenAI status + error code, e.g. "401 expired_secret_key"); never the key or the document. */
+  constructor(readonly code: AiErrorCode, readonly retryable = false, readonly detail = '') {
     super(code);
   }
 }
@@ -43,7 +44,7 @@ const toAiError = (error: unknown): AiError => {
     const code = String((error as { code?: unknown }).code ?? '');
     const message = String(error.message ?? '');
     if (status === 413 || (status === 400 && (/file_too_large|context_length_exceeded|string_above_max_length|request_too_large/.test(code) || /too large|maximum .*(size|length)|exceeds/i.test(message)))) return new AiError('AI_FILE_TOO_LARGE');
-    if (status === 401 || status === 403) return new AiError('AI_CONFIG_ERROR');
+    if (status === 401 || status === 403) return new AiError('AI_CONFIG_ERROR', false, `OpenAI ${status} ${code.replace(/[^A-Za-z0-9_.-]/g, '').slice(0, 60) || 'unauthorized'}`);
     if (status === 429 || status >= 500) return new AiError('AI_UNAVAILABLE', true);
     return new AiError('AI_REQUEST_REJECTED');
   }
@@ -53,7 +54,7 @@ const toAiError = (error: unknown): AiError => {
 
 /** Sends one extraction request; returns the raw JSON text of the reply. */
 export const readPolicyWithAi = async ({ prompt, model, pdf, signal, timeoutMs }: AiRequest): Promise<string> => {
-  if (!env.OPENAI_API_KEY) throw new AiError('AI_CONFIG_ERROR');
+  if (!env.OPENAI_API_KEY) throw new AiError('AI_CONFIG_ERROR', false, 'OPENAI_API_KEY is not set');
   if (pdf) {
     if (pdf.bytes.length > AI_MAX_FILE_BYTES) throw new AiError('AI_FILE_TOO_LARGE');
     // The bytes about to leave are exactly the verified limited copy.

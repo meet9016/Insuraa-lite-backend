@@ -96,6 +96,7 @@ export const document = async (req: Request, res: Response): Promise<void> => {
   res.setHeader('Content-Disposition', `inline; filename="${doc.fileName.replace(/[^\w.\- ]+/g, '_')}"`);
   res.setHeader('Cache-Control', 'private, no-store');
   res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Content-Security-Policy', "sandbox; default-src 'none'");
   doc.stream.on('error', () => res.destroy());
   doc.stream.pipe(res);
 };

@@ -3,7 +3,8 @@
  *
  * /v1/auth (client auth + invitations + password reset), /v1/app/* (tenant token +
  * tenantContext: tab binding, membership, lifecycle access check, READY gate; this includes
- * billing, so a company whose trial ended or that is suspended is refused everywhere, billing too),
+ * billing, so a company whose trial ended or that is suspended is refused everywhere, billing too;
+ * /v1/app/storage: the agency's Google Drive connection), /v1/storage (Google's OAuth redirect),
  * /v1/platform/auth (super admins and Insuraa staff), /v1/platform/crm (super admins and staff;
  * staff limited to their assigned clients by CrmService) and /v1/platform/* (super admin only:
  * clients, plans, users, provisioning, Atlas organizations, staff management, sales overview).
@@ -42,6 +43,7 @@ import { customerAppAccessRoutes } from '../modules/tenant/customerAppAccess/cus
 import { customerWorkRoutes } from '../modules/tenant/customerRequests/staff.routes.js';
 import { pushOutbox } from '../modules/platform/customerAccounts/customerPush.js';
 import { emailDevRoutes, outboxRoute } from '../modules/platform/email/email.dev.routes.js';
+import { storageCallbackRoutes, storageSettingsRoutes } from '../modules/platform/storage/storage.routes.js';
 
 const router = Router();
 
@@ -68,6 +70,10 @@ router.use('/v1/customer', customerAppRoutes);
 // Billing has the same lifecycle check as the rest of /v1/app: a blocked company is refused here too
 // (no online payment in this phase; a Super Admin activates plans).
 router.use('/v1/app/billing', tenantContext(), tenantBillingRoutes);
+
+// ---- Google Drive storage: Google's redirect after the consent screen (no Insuraa session; the
+// single-use state and the browser cookie identify the connection, storage.routes.ts) ----
+router.use('/v1/storage', storageCallbackRoutes);
 
 const app = Router();
 app.use(tenantContext());
@@ -97,6 +103,7 @@ app.use('/family-groups', familyGroupRoutes);
 app.use('/renewals', renewalRoutes);
 app.use('/premium-receipts', premiumReceiptRoutes);
 app.use('/commissions', commissionRoutes);
+app.use('/storage', storageSettingsRoutes);
 // Insuraa Customer app work for staff: document requests, shared documents, customer requests, claim assistance.
 app.use('/', customerWorkRoutes);
 router.use('/v1/app', app);

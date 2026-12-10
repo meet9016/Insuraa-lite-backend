@@ -20,7 +20,7 @@ import { modelsFor, TENANT_MODEL_NAMES } from './tenantModels.js';
  *   2  customer email optional: the unique email index only covers customers with an email
  *      (upgradeTenantDatabase replaces the old index once)
  */
-export const TENANT_SCHEMA_VERSION = 7;
+export const TENANT_SCHEMA_VERSION = 8;
 export const META_COLLECTION = '_system.meta';
 const META_ID = 'tenant';
 
@@ -111,6 +111,8 @@ export const initializeTenantDatabase = async (
  *   6: code counters, customer notes, agency files and renewal records, and the indexes of the
  *      customer and group codes (the codes themselves: tenant/codes/codes.ts ensureCodes).
  *   7: premium receipts, and the index of follow-ups that are about a customer, not a policy.
+ *   8: the Google Drive copy job's indexes (agency files, policy documents, commission payment
+ *      proofs waiting for a copy); partial, so they stay empty while Drive is not used.
  */
 export const upgradeTenantDatabase = async (conn: Connection, meta: TenantMeta): Promise<void> => {
   const done = new Set((meta.migrations ?? []).map((m) => m.version));
@@ -198,6 +200,17 @@ export const upgradeTenantDatabase = async (conn: Connection, meta: TenantMeta):
       await record(7);
     } catch (error) {
       console.error(`Tenant database upgrade to version 7 failed for tenant ${meta.tenantId}; it is retried on the next connection. ${(error as Error)?.message ?? ''}`);
+    }
+  }
+  if (!done.has(8)) {
+    try {
+      const models = modelsFor(conn);
+      await models.CustomerFile.createIndexes();
+      await models.Policy.createIndexes();
+      await models.CommissionPayment.createIndexes();
+      await record(8);
+    } catch (error) {
+      console.error(`Tenant database upgrade to version 8 failed for tenant ${meta.tenantId}; it is retried on the next connection. ${(error as Error)?.message ?? ''}`);
     }
   }
 };

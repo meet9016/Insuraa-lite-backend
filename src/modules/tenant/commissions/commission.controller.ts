@@ -103,6 +103,7 @@ export const paymentAttachment = async (req: Request, res: Response): Promise<vo
   res.setHeader('Content-Disposition', `inline; filename="${fileName.replace(/[^\w.\- ]+/g, '_')}"`);
   res.setHeader('Cache-Control', 'private, no-store');
   res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Content-Security-Policy', "sandbox; default-src 'none'");
   stream.on('error', () => res.destroy());
   stream.pipe(res);
 };

@@ -73,6 +73,9 @@ export const reset = async (token: string, newPassword: string): Promise<void> =
   user.password = newPassword;
   user.mustChangePassword = false;
   user.sessionVersion += 1;
+  // A reset proves ownership: a sign-in lock from wrong passwords ends here.
+  user.failedLogins = 0;
+  user.lockedUntil = null;
   await user.save();
   await SessionService.revokeAll(user._id, 'PASSWORD_RESET');
   // Other outstanding reset links for this user stop working too.

@@ -35,6 +35,7 @@ const m = {} as {
   legacyModels: typeof import('../../src/core/db/tenantModels.js').legacyModels;
   storage: typeof import('../../src/modules/tenant/vault/vault.storage.js');
   job: typeof import('../../src/jobs/customerVault.job.js');
+  env: typeof import('../../src/config/env.js').env;
 };
 
 type Res = { status: number; json: any; text: string; headers: Headers };
@@ -123,6 +124,7 @@ before(async () => {
   m.legacyModels = (await import('../../src/core/db/tenantModels.js')).legacyModels;
   m.storage = await import('../../src/modules/tenant/vault/vault.storage.js');
   m.job = await import('../../src/jobs/customerVault.job.js');
+  m.env = (await import('../../src/config/env.js')).env;
   await import('../../src/modules/platform/models.js');
   await mongoose.connect(process.env.PLATFORM_MONGODB_URI!);
   for (const name of mongoose.modelNames()) await mongoose.model(name).syncIndexes();
@@ -234,6 +236,34 @@ test('a file flagged by the malware scanner is blocked and not stored', async ()
     m.storage.setScanner(null);
   }
   assert.equal((await call('GET', '/v1/customer/documents', { token: priya })).json.data.length, 2);
+});
+
+test('scan off (MALWARE_SCAN_MODE=off): in production an unscanned upload opens; a dev_skip one does not', async () => {
+  const appEnv = m.env.APP_ENV;
+  const ids: string[] = [];
+  try {
+    m.storage.setScanner({ name: 'off', scan: async () => 'not_scanned' });
+    const up = await call('POST', '/v1/customer/documents', { token: priya, form: form({ category: 'other' }, { name: 'noscan.pdf', bytes: PDF }) });
+    assert.equal(up.status, 201, JSON.stringify(up.json));
+    ids.push(up.json.data.id);
+    m.storage.setScanner({ name: 'dev_skip', scan: async () => 'skipped_dev' });
+    const dev = await call('POST', '/v1/customer/documents', { token: priya, form: form({ category: 'other' }, { name: 'devskip.pdf', bytes: PDF }) });
+    assert.equal(dev.status, 201, JSON.stringify(dev.json));
+    ids.push(dev.json.data.id);
+    m.env.APP_ENV = 'production';
+    const list = (await call('GET', '/v1/customer/documents', { token: priya })).json.data as { id: string; scanStatus: string; available: boolean }[];
+    const noscan = list.find((d) => d.id === ids[0])!;
+    assert.equal(noscan.scanStatus, 'not_scanned');
+    assert.equal(noscan.available, true);
+    assert.equal(list.find((d) => d.id === ids[1])!.available, false, 'dev_skip files stay closed in production');
+    const c = await call('GET', `/v1/customer/documents/${ids[0]}/content?disposition=attachment`, { token: priya });
+    assert.equal(c.status, 200);
+    assert.ok(c.text.startsWith('%PDF-'));
+  } finally {
+    m.env.APP_ENV = appEnv;
+    m.storage.setScanner(null);
+    for (const id of ids) await call('DELETE', `/v1/customer/documents/${id}`, { token: priya });
+  }
 });
 
 test('owner download: safe headers; versions; metadata edit; another customer gets 404 everywhere', async () => {

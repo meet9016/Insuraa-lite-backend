@@ -8,7 +8,7 @@
  * - Nobody but the owner reaches a document without an active, unexpired grant pinned to that version;
  *   staff also need documents.sharedRead and must still be able to see the customer (assertCustomerAccess).
  *   Owners/admins get NO automatic access. A document request grants nothing; only approval does.
- * - Content is streamed only when the version passed the malware scan (or dev_skip outside production),
+ * - Content is streamed only when the version passed the malware scan (or MALWARE_SCAN_MODE=off, or dev_skip outside production),
  *   and every view / download is written to DocumentActivity BEFORE streaming.
  * - Deleting soft-deletes, revokes every grant at once, and leaves the files for the purge after
  *   VAULT_DELETE_RETENTION_DAYS (vault.jobs.ts).
@@ -33,7 +33,7 @@ const ids = (xs: (Types.ObjectId | null | undefined)[]) => xs.filter((x): x is T
 const notFound = (what = 'Document') => ApiError.notFound(`${what} not found`);
 const dateOnly = (d?: Date | null) => (d ? d.toISOString().slice(0, 10) : null);
 const isLive = (g: Pick<IDocumentGrant, 'status' | 'expiresAt'>) => g.status === 'active' && (!g.expiresAt || g.expiresAt.getTime() > Date.now());
-const usable = (v: DocumentVersion) => !v.removedAt && (v.scanStatus === 'clean' || (v.scanStatus === 'skipped_dev' && env.APP_ENV !== 'production'));
+const usable = (v: DocumentVersion) => !v.removedAt && (v.scanStatus === 'clean' || v.scanStatus === 'not_scanned' || (v.scanStatus === 'skipped_dev' && env.APP_ENV !== 'production'));
 
 // ---------- actors ----------
 

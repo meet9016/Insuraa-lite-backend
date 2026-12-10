@@ -32,6 +32,7 @@
  *   familyGroupId  the family group the policy belongs to (familyGroups module)
  */
 import { Schema, Types } from 'mongoose';
+import { DriveSync, driveSyncSchema, locationSchema } from '../../platform/storage/googleDrive/storageSchemas.js';
 import { tenantScopePlugin } from '../../../core/db/tenantScope.plugin.js';
 
 export const POLICY_TYPES = ['Health', 'Life', 'Motor', 'Home', 'Travel', 'Commercial', 'Other'] as const;
@@ -62,6 +63,9 @@ export interface PolicyDocument {
   pages: number | null;
   uploadedAt: Date;
   uploadedBy: Types.ObjectId;
+  /** Absent = the server's document store; google_drive = the agency's Google Drive (platform/storage). */
+  location?: { provider: 'local' | 'google_drive'; accountId?: Types.ObjectId | null; fileId?: string | null; folderId?: string | null; md5?: string | null } | null;
+  driveSync?: DriveSync | null;
 }
 export type PolicyStatus = (typeof POLICY_STATUSES)[number];
 
@@ -219,6 +223,8 @@ export const policySchema = new Schema<IPolicy>(
           pages: { type: Number, default: null },
           uploadedAt: { type: Date, required: true },
           uploadedBy: { type: Schema.Types.ObjectId, required: true },
+          location: { type: locationSchema, default: undefined },
+          driveSync: { type: driveSyncSchema, default: undefined },
           _id: false,
         },
       ],
@@ -240,6 +246,8 @@ policySchema.index({ tenantId: 1, insuranceTypeCode: 1 });
 policySchema.index({ tenantId: 1, insuranceCompanyId: 1 });
 // An agent's own policies (their list, counts and the policy scope of follow-ups and commissions).
 policySchema.index({ tenantId: 1, agentId: 1, createdAt: -1 });
+// Google Drive copy job: policies with a document waiting for a copy.
+policySchema.index({ tenantId: 1, 'documents.driveSync.state': 1 }, { partialFilterExpression: { 'documents.driveSync.state': { $exists: true } } });
 policySchema.index({ tenantId: 1, familyGroupId: 1 }, { partialFilterExpression: { familyGroupId: { $type: 'objectId' } } });
 // One policy per AI extraction: a double click or a retried request can't create a second one.
 policySchema.index({ tenantId: 1, 'source.extractionJobId': 1 }, { unique: true, partialFilterExpression: { 'source.extractionJobId': { $type: 'objectId' } } });

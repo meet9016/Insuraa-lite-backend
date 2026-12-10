@@ -351,7 +351,7 @@ export class ExtractionWorker {
       } else {
         const code = error instanceof Failure || error instanceof PdfError || error instanceof AiError ? error.code : 'INTERNAL_ERROR';
         if (code === 'INTERNAL_ERROR') console.error(`Extraction job ${jobId.toString()} failed unexpectedly: ${describeError(error).slice(0, 200)}`);
-        else console.warn(`⚠️ Extraction job ${jobId.toString()} failed: ${code}`);
+        else console.warn(`⚠️ Extraction job ${jobId.toString()} failed: ${code}${error instanceof AiError && error.detail ? ` (${error.detail})` : ''}`);
         terminal = await this.fail(jobId, code);
       }
     } finally {

@@ -46,6 +46,7 @@ import { PasswordReset } from '../users/passwordReset.model.js';
 import * as CustomerLinkService from '../customerAccounts/customerLink.service.js';
 import * as CustomerInvitationService from '../customerAccounts/customerInvitation.service.js';
 import { getVaultStore } from '../../tenant/vault/vault.storage.js';
+import { removeTenantStorage } from '../storage/storageAccount.service.js';
 import * as SessionService from '../sessions/session.service.js';
 import { Subscription } from '../billing/subscription.model.js';
 import { Payment } from '../billing/payment.model.js';
@@ -215,6 +216,9 @@ export const runDeletion = async (tenantId: Types.ObjectId, stillOwner: () => Pr
       await CustomerInvitationService.revokePendingFor({ tenantId });
       // The agency's customer document vault files (its records go with the tenant database).
       await getVaultStore().removeTenant(tenantId.toString());
+      // Google Drive: the grant is revoked and the agency's Drive records removed. Files already in
+      // the agency's own Drive stay there: the agency owns that account.
+      await removeTenantStorage(tenantId);
       // 3. Each person: kept if they belong to any other company; otherwise their account goes.
       //    Every part is safe to repeat.
       let accountsRemoved = 0;

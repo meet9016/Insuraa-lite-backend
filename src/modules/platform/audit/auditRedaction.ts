@@ -14,13 +14,17 @@ import { Types } from 'mongoose';
 
 export const REDACTED = '[REDACTED]';
 
-const SENSITIVE_KEY = /(pass(word|wd)?|pwd|secret|token|api[_-]?key|private[_-]?key|encryption[_-]?key|^key$|credential|authorization|cookie|session|uri$|url$|connection|ciphertext|^iv$|^tag$|salt|hash)/i;
+const SENSITIVE_KEY = /(pass(word|wd)?|pwd|secret|token|verifier|api[_-]?key|private[_-]?key|encryption[_-]?key|^key$|credential|authorization|cookie|session|uri$|url$|connection|ciphertext|^iv$|^tag$|salt|hash)/i;
 
 const SENSITIVE_VALUE = [
   /mongodb(\+srv)?:\/\//i,
   /eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}/, // JWT
   /\bbearer\s+\S+/i,
   /mdb_sa_sk_/i,
+  /\bya29\.[\w-]{10,}/, // Google OAuth access token
+  /(^|[^\w/])1\/\/[\w-]{20,}/, // Google OAuth refresh token
+  /(^|[^\w/])4\/[\w-]{20,}/, // Google OAuth authorization code
+  /\bGOCSPX-[\w-]{10,}/, // Google OAuth client secret
   /^[A-Za-z0-9+/_-]{40,}={0,2}$/, // long base64 / base64url / hex: keys, tokens, ciphertext
 ];
 
