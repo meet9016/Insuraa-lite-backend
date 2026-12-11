@@ -14,6 +14,7 @@ import { connectDatabase, disconnectDatabase } from './config/database.js';
 import { Server } from 'http';
 import { startLifecycleJob } from './jobs/lifecycle.job.js';
 import { startCustomerVaultJob } from './jobs/customerVault.job.js';
+import { startDriveSyncJob } from './jobs/driveSync.job.js';
 import { provisioningWorker } from './jobs/provisioning.worker.js';
 import { setProvisioningNudge } from './modules/platform/atlas/provisioning.service.js';
 import { tenantConnections } from './core/db/tenantConnections.js';
@@ -36,6 +37,8 @@ const startServer = async (): Promise<void> => {
     setProvisioningNudge(() => provisioningWorker.nudge());
     await provisioningWorker.start();
     startCustomerVaultJob();
+    // Copies new agency documents to connected Google Drives; idle while the compliance gate is closed.
+    startDriveSyncJob();
   }
 
   await extractionWorker().start();

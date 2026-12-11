@@ -273,3 +273,15 @@ test('AI extraction: at most 12 pages, sane size and timeouts', () => {
   assert.ok(hasProblem(parseEnv({ ...devEnv(), OPENAI_REQUEST_TIMEOUT_MS: '10' }), 'OPENAI_REQUEST_TIMEOUT_MS'));
   assert.ok(hasProblem(parseEnv({ ...devEnv(), EXTRACTION_NODE_ID: 'bad id!' }), 'EXTRACTION_NODE_ID'));
 });
+
+test('virus scan: production defaults to clamav, refuses dev_skip, and accepts off with a warning', () => {
+  const def = parseEnv(prodEnv());
+  assert.ok(def.ok && def.env.MALWARE_SCAN_MODE === 'clamav');
+  assert.ok(hasProblem(parseEnv({ ...prodEnv(), MALWARE_SCAN_MODE: 'dev_skip' }), 'MALWARE_SCAN_MODE', 'development only'));
+  const off = parseEnv({ ...prodEnv(), MALWARE_SCAN_MODE: 'off' });
+  assert.ok(off.ok, 'off starts in production');
+  assert.equal(off.env.MALWARE_SCAN_MODE, 'off');
+  assert.ok(off.warnings.some((w) => w.includes('MALWARE_SCAN_MODE=off') && w.includes('NOT checked')));
+  const clam = parseEnv({ ...prodEnv(), MALWARE_SCAN_MODE: 'clamav' });
+  assert.ok(clam.ok && !clam.warnings.some((w) => w.includes('MALWARE_SCAN_MODE')));
+});

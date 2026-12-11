@@ -18,7 +18,7 @@ import { tenantScopePlugin } from '../../../core/db/tenantScope.plugin.js';
 export const VAULT_CATEGORIES = ['identity', 'address', 'health', 'motor', 'life', 'medical', 'financial', 'family', 'other'] as const;
 export type VaultCategory = (typeof VAULT_CATEGORIES)[number];
 export const VAULT_MIME_TYPES = ['application/pdf', 'image/jpeg', 'image/png'] as const;
-export const SCAN_STATUSES = ['pending', 'clean', 'infected', 'error', 'skipped_dev'] as const;
+export const SCAN_STATUSES = ['pending', 'clean', 'infected', 'error', 'skipped_dev', 'not_scanned'] as const;
 
 export interface VaultActor {
   kind: 'customer' | 'staff' | 'system';

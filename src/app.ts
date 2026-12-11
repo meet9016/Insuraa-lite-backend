@@ -47,13 +47,19 @@ export const createApp = (): Application => {
   // Rate Limiting
   app.use('/api', globalRateLimiter);
 
-  // Parsers
-  app.use(express.json({ limit: '10mb' }));
-  app.use(express.urlencoded({ extended: true, limit: '10mb' }));
+  // Parsers. Files never travel as JSON (they are multipart uploads with their own limits), and the
+  // largest JSON body any schema accepts is far below 1 MB, so a bigger body is refused early.
+  app.use(express.json({ limit: '1mb' }));
+  app.use(express.urlencoded({ extended: true, limit: '1mb' }));
   app.use(cookieParser());
 
   // Request Logging
   if (env.NODE_ENV !== 'test') {
+    // Google's OAuth redirect carries a one-time code and state in its query: never written to logs.
+    morgan.token('url', (req: Request) => {
+      const url = req.originalUrl || req.url;
+      return url.startsWith('/api/v1/storage/google-drive/callback') ? '/api/v1/storage/google-drive/callback?[redacted]' : url;
+    });
     app.use(morgan(env.NODE_ENV === 'development' ? 'dev' : 'combined'));
   }
 

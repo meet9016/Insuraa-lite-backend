@@ -52,7 +52,8 @@ export const findDuplicates = async (p: PersonLike, excludeId?: Types.ObjectId |
   if (mobile?.digits) or.push({ phoneDigits: mobile.digits });
   if (mobile?.masked && mobile.last4) or.push({ phoneLast4: mobile.last4, phoneMasked: false });
   if (email?.email) or.push({ email: email.email });
-  const words = name.split(' ').filter(Boolean);
+  // At most 6 words: each adds a ".*" to the pattern, and many of them make the regex slow (ReDoS).
+  const words = name.split(' ').filter(Boolean).slice(0, 6);
   if (words.length) or.push({ name: { $regex: words.map((w) => escapeRegex(w)).join('.*'), $options: 'i' } });
   if (!or.length) return [];
   const scope = await customerScope();

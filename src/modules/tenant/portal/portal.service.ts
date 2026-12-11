@@ -27,6 +27,7 @@ import { ACCESS_STATES } from '../../platform/tenants/tenantLifecycle.js';
 import { currentState } from '../../platform/tenants/tenantLifecycle.service.js';
 import * as AuditService from '../../platform/audit/audit.service.js';
 import { getDocumentStore } from '../policies/policyDocuments.js';
+import { openStored } from '../../platform/storage/documentStorage.js';
 import { effectiveStatus } from '../policies/policy.service.js';
 import { assertCustomerAccess, accessibleCustomerIds } from '../customers/customerAccess.js';
 import { showMobile } from '../../../core/validation/contact.js';
@@ -201,7 +202,7 @@ export const document = async (sessionToken: string, policyId: string, documentI
     const policy = await Policy.findOne({ _id: new Types.ObjectId(policyId), customerId: link.customerId }).select('documents').lean();
     const doc = policy?.documents?.find((d) => d.documentId === documentId);
     if (!doc) throw ApiError.notFound('Document not found');
-    const stream = await getDocumentStore().open(p.tid, doc.documentId);
+    const stream = await openStored(doc, doc.documentId, () => getDocumentStore().open(p.tid, doc.documentId));
     if (!stream) throw ApiError.notFound('Document not found');
     return { doc, stream };
   });

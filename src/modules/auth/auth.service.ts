@@ -13,6 +13,8 @@
  * Entering a company at sign-in (login, workspace picker, switch, registration, invitation) is
  * recorded as that company's last login (TenantActivityService); a token refresh is not a login.
  */
+import crypto from 'node:crypto';
+import bcrypt from 'bcryptjs';
 import { Types } from 'mongoose';
 import { env } from '../../config/env.js';
 import { ApiError } from '../../core/http/apiError.js';
@@ -62,14 +64,42 @@ const audit = (action: string, userId: Types.ObjectId | string, metadata?: Recor
 
 // ---------- helpers ----------
 
+/** Wrong passwords in a row before sign-in is locked for LOGIN_LOCK_MS (per account, whatever the IP). */
+export const LOGIN_LOCK_AFTER = 10;
+export const LOGIN_LOCK_MS = 15 * 60_000;
+
+let dummyHash: string | null = null;
+/** Same bcrypt work for unknown emails, so response time doesn't tell whether an account exists. */
+const burnTime = async (password: string) => {
+  dummyHash ??= await bcrypt.hash(crypto.randomBytes(16).toString('hex'), 10);
+  await bcrypt.compare(password, dummyHash);
+};
+
 export const verifyCredentials = async (email: string, password: string): Promise<IUser> => {
-  const user = await User.findOne({ email: email.toLowerCase().trim() }).select('+password');
-  // Same message for "no user" and "wrong password" so emails can't be probed.
-  if (!user || !(await user.comparePassword(password))) {
-    if (user) await audit('auth.login.failed', user._id);
+  const user = await User.findOne({ email: email.toLowerCase().trim() }).select('+password +failedLogins +lockedUntil');
+  // Same message (and the same bcrypt work) for "no user" and "wrong password" so emails can't be probed.
+  if (!user) {
+    await burnTime(password);
+    throw ApiError.unauthorized(INVALID_LOGIN);
+  }
+  const ok = await user.comparePassword(password);
+  const lockedUntil = user.lockedUntil?.getTime() ?? 0;
+  if (lockedUntil > Date.now()) {
+    throw new ApiError(423, 'Too many wrong passwords. Try again in a few minutes or reset your password.', { retryAfterSec: Math.ceil((lockedUntil - Date.now()) / 1000) }, 'ACCOUNT_LOCKED');
+  }
+  if (!ok) {
+    // Counted atomically, so parallel guesses can't slip past the limit.
+    const updated = await User.findOneAndUpdate({ _id: user._id }, { $inc: { failedLogins: 1 } }, { returnDocument: 'after' }).select('+failedLogins');
+    if (updated && (updated.failedLogins ?? 0) >= LOGIN_LOCK_AFTER) {
+      await User.updateOne({ _id: user._id }, { $set: { lockedUntil: new Date(Date.now() + LOGIN_LOCK_MS), failedLogins: 0 } });
+      await audit('auth.login.locked', user._id);
+    } else {
+      await audit('auth.login.failed', user._id);
+    }
     throw ApiError.unauthorized(INVALID_LOGIN);
   }
   if (user.status !== 'active') throw ApiError.forbidden('Your account has been blocked.', 'USER_BLOCKED');
+  if (user.failedLogins || user.lockedUntil) await User.updateOne({ _id: user._id }, { $set: { failedLogins: 0, lockedUntil: null } });
   return user;
 };
 

@@ -11,6 +11,7 @@ import { Tenant, ITenant } from '../modules/platform/tenants/tenant.model.js';
 import { tenantModels } from '../core/db/tenantModels.js';
 import { inAgency } from '../modules/platform/customerAccounts/agencyContext.js';
 import { getVaultStore, vaultTempDir } from '../modules/tenant/vault/vault.storage.js';
+import { removeStored } from '../modules/platform/storage/documentStorage.js';
 
 export const sweepTempUploads = async (maxAgeMs = 3600_000) => {
   const dir = await vaultTempDir();
@@ -42,10 +43,11 @@ export const purgeDeletedDocuments = async () => {
         await doc.save();
         purged++;
       }
-      // The agency's own deleted files (customerFiles), after the same retention.
-      const files = await CustomerFile.find({ deletedAt: { $ne: null }, purgedAt: null, purgeAfter: { $lte: new Date() } }).select('storageKey').limit(500).lean();
+      // The agency's own deleted files (customerFiles), after the same retention. A file in the
+      // agency's Google Drive goes to its Drive trash (left in place while the account is not connected).
+      const files = await CustomerFile.find({ deletedAt: { $ne: null }, purgedAt: null, purgeAfter: { $lte: new Date() } }).select('storageKey location').limit(500).lean();
       for (const f of files) {
-        const removed = await getVaultStore().remove(f.storageKey).then(() => true, () => false);
+        const removed = await removeStored(f, () => getVaultStore().remove(f.storageKey)).catch(() => false);
         if (!removed) continue;
         await CustomerFile.updateOne({ _id: f._id }, { $set: { purgedAt: new Date() } });
         purged++;

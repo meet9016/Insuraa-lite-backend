@@ -31,6 +31,7 @@ import './customerAccounts/customerLink.model.js';
 import './customerAccounts/customerInvitation.model.js';
 import './customerAccounts/customerPasswordReset.model.js';
 import './customerAccounts/customerPush.js';
+import './storage/storageModels.js';
 import { legacyModels } from '../../core/db/tenantModels.js';
 
 // Customer, StaffProfile, Policy and Claim on the shared connection (LEGACY_SHARED tenants).

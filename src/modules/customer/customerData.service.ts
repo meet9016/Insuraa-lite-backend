@@ -19,6 +19,7 @@ import { normalizeName } from '../../core/validation/contact.js';
 import { env } from '../../config/env.js';
 import { IPolicy, PolicyStatus } from '../tenant/policies/policy.model.js';
 import { getDocumentStore } from '../tenant/policies/policyDocuments.js';
+import { openStored } from '../platform/storage/documentStorage.js';
 import { loadAgents } from '../tenant/agents/agent.directory.js';
 import { Tenant } from '../platform/tenants/tenant.model.js';
 import { currentCustomer, ownerFilter } from './currentCustomer.js';
@@ -88,7 +89,7 @@ export const openPolicyDocument = async (policyId: string, documentId: string) =
   const policy = await findMyPolicy(policyId, 'documents');
   const doc = policy.documents?.find((d) => d.documentId === documentId);
   if (!doc) throw notFound('Document');
-  const stream = await getDocumentStore().open(getTenantId()!.toString(), doc.documentId);
+  const stream = await openStored(doc, doc.documentId, () => getDocumentStore().open(getTenantId()!.toString(), doc.documentId));
   if (!stream) throw notFound('Document');
   return { doc, stream };
 };

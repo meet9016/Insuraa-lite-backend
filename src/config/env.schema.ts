@@ -13,6 +13,11 @@
  * - ATLAS_TENANT_ACCESS_CIDRS accepts single IPv4 addresses as /32 only (never 0.0.0.0/0)
  * - CREDENTIAL_ENCRYPTION_KEY must be base64 for exactly 32 bytes; during a key rotation,
  *   CREDENTIAL_ENCRYPTION_KEY_PREVIOUS (+ _PREVIOUS_VERSION) holds the old key, both or neither
+ * - Google Drive storage (GOOGLE_DRIVE_STORAGE_MODE, default off): mock talks only to a localhost
+ *   fake and never in production; live needs GOOGLE_DRIVE_COMPLIANCE_APPROVED=true, an approval
+ *   reference, the OAuth client and an https redirect URI, and is refused in tests. In live mode a
+ *   missing or wrong Google value is a warning (Drive unavailable, documents stay on the server),
+ *   never a reason to refuse to start.
  *
  * Problem messages name the variable and the rule only. They never contain a value.
  */
@@ -28,6 +33,10 @@ export const DEV_JWT_REFRESH_SECRET = 'dev-only-refresh-secret-change-me-in-prod
 export const DEFAULT_ATLAS_API_BASE_URL = 'https://cloud.mongodb.com/api/atlas/v2';
 
 export const PROVISIONING_MODES = ['off', 'mock', 'atlas'] as const;
+
+export const GOOGLE_DRIVE_STORAGE_MODES = ['off', 'mock', 'live'] as const;
+export const GOOGLE_CLIENT_ID_PATTERN = /^[A-Za-z0-9._-]+\.apps\.googleusercontent\.com$/;
+export type GoogleDriveStorageMode = (typeof GOOGLE_DRIVE_STORAGE_MODES)[number];
 export type ProvisioningMode = (typeof PROVISIONING_MODES)[number];
 
 /** Seconds in a duration such as 900, 15m, 12h or 30d. */
@@ -198,12 +207,34 @@ const envSchema = z.object({
   CUSTOMER_VAULT_QUOTA_MB: int('500', 10000).pipe(z.number().min(1, { message: 'must be at least 1' })),
   VAULT_DELETE_RETENTION_DAYS: int('30', 3650),
   // Malware scanning of uploads: clamav (clamd INSTREAM) or dev_skip (development/test only).
-  MALWARE_SCAN_MODE: z.enum(['clamav', 'dev_skip']).optional(),
+  // clamav: every upload is scanned by clamd. off: no scan (allowed in production, with a warning at
+  // start-up; file type and size checks still run). dev_skip: development only.
+  MALWARE_SCAN_MODE: z.enum(['clamav', 'dev_skip', 'off']).optional(),
   CLAMAV_HOST: z.string().trim().min(1).default('127.0.0.1'),
   CLAMAV_PORT: int('3310', 65535),
   // Push notifications: outbox (development: kept in memory, readable at /api/dev/push) or disabled.
   // A real provider (e.g. FCM) needs its credentials and a transport class (not configured yet).
   PUSH_TRANSPORT: z.enum(['outbox', 'disabled']).optional(),
+  // Google Drive document storage, compliance-gated (docs/GOOGLE-DRIVE-COMPLIANCE.md).
+  // off (default): not used at all (no connection, no copy; every document on the server).
+  // mock: a localhost fake Google for development/tests (npm run dev:mock-drive).
+  // live: the real Google APIs, once GOOGLE_DRIVE_COMPLIANCE_APPROVED=true, a reference and the OAuth
+  // client are set. A missing or wrong Google value never stops the server: it prints a warning and
+  // Drive stays unavailable (documents stay on this server) until the value is fixed.
+  GOOGLE_DRIVE_STORAGE_MODE: z.enum(GOOGLE_DRIVE_STORAGE_MODES, { message: `must be one of: ${GOOGLE_DRIVE_STORAGE_MODES.join(', ')}` }).default('off'),
+  GOOGLE_DRIVE_COMPLIANCE_APPROVED: z.enum(['true', 'false'], { message: 'must be true or false' }).default('false').transform((v) => v === 'true'),
+  // Who approved turning live Drive storage on, and when (free text); needed with live.
+  GOOGLE_DRIVE_APPROVAL_REFERENCE: z.string().trim().max(200).optional(),
+  // Checked in parseEnv: a wrong value is dropped with a warning instead of stopping the server.
+  GOOGLE_OAUTH_CLIENT_ID: z.string().trim().optional(),
+  GOOGLE_OAUTH_CLIENT_SECRET: z.string().trim().optional(),
+  // Fixed callback: <API origin>/api/v1/storage/google-drive/callback (production: https://mini.insuraa.in/api/v1/storage/google-drive/callback)
+  GOOGLE_DRIVE_OAUTH_REDIRECT_URI: z.string().trim().optional(),
+  // mock only: base URL of the fake Drive (must be localhost). Never set with live.
+  GOOGLE_DRIVE_API_BASE_URL: z.string().url({ message: 'must be a URL' }).optional(),
+  // Move documents still on the server (stored before Drive was connected, or while it was
+  // disconnected or full) to the agency's Drive in the background, freeing the server. Default on.
+  GOOGLE_DRIVE_MOVE_EXISTING: z.enum(['true', 'false'], { message: 'must be true or false' }).default('true').transform((v) => v === 'true'),
   EXTRACTION_NODE_ID: z.string().regex(/^[A-Za-z0-9._-]{1,64}$/, { message: 'may only use letters, digits, . _ - (max 64)' }).optional(),
 });
 
@@ -214,7 +245,7 @@ export type Env = Omit<RawEnv, 'APP_ENV' | 'PLATFORM_MONGODB_URI' | 'ATLAS_TENAN
   EMAIL_QUEUE_ENABLED: boolean;
   /** Sender address: SMTP_FROM_EMAIL, else SMTP_USER when that is an email address. */
   SMTP_FROM_EMAIL?: string;
-  MALWARE_SCAN_MODE: 'clamav' | 'dev_skip';
+  MALWARE_SCAN_MODE: 'clamav' | 'dev_skip' | 'off';
   PUSH_TRANSPORT: 'outbox' | 'disabled';
   AI_EXTRACTION_ENABLED: boolean;
   OPENAI_BASE_URL: string;
@@ -382,11 +413,57 @@ export const parseEnv = (source: Record<string, string | undefined>): ParseEnvRe
   if (data.PROVISIONING_MODE === 'atlas' && !data.ATLAS_LIVE_PROVISIONING_APPROVED) {
     add('PROVISIONING_MODE', 'atlas (real Atlas API) needs ATLAS_LIVE_PROVISIONING_APPROVED=true after explicit approval');
   }
+  // ---- Google Drive storage (compliance-gated scaffold) ----
+  const driveMode = data.GOOGLE_DRIVE_STORAGE_MODE;
+  if (driveMode === 'mock') {
+    if (appEnv === 'production') add('GOOGLE_DRIVE_STORAGE_MODE', 'mock is not allowed when APP_ENV=production');
+    if (!data.GOOGLE_DRIVE_API_BASE_URL) add('GOOGLE_DRIVE_API_BASE_URL', 'is required when GOOGLE_DRIVE_STORAGE_MODE=mock (a localhost fake Drive)');
+    else if (!LOCAL_HOSTS.has(new URL(data.GOOGLE_DRIVE_API_BASE_URL).hostname)) add('GOOGLE_DRIVE_API_BASE_URL', 'must point to localhost when GOOGLE_DRIVE_STORAGE_MODE=mock');
+  }
+  // Google OAuth client values: a wrong one is dropped (Drive then answers "not configured").
+  const googleIssues: string[] = [];
+  let googleClientId = data.GOOGLE_OAUTH_CLIENT_ID || undefined;
+  let googleClientSecret = data.GOOGLE_OAUTH_CLIENT_SECRET || undefined;
+  let googleRedirect = data.GOOGLE_DRIVE_OAUTH_REDIRECT_URI || undefined;
+  if (googleClientId && !GOOGLE_CLIENT_ID_PATTERN.test(googleClientId)) {
+    googleIssues.push('GOOGLE_OAUTH_CLIENT_ID is not a Google OAuth client id (...apps.googleusercontent.com)');
+    googleClientId = undefined;
+  }
+  if (googleClientSecret && googleClientSecret.length < 10) {
+    googleIssues.push('GOOGLE_OAUTH_CLIENT_SECRET is too short');
+    googleClientSecret = undefined;
+  }
+  if (googleRedirect) {
+    let url: URL | null = null;
+    try {
+      url = new URL(googleRedirect);
+    } catch {
+      url = null;
+    }
+    if (!url || (driveMode === 'live' && url.protocol !== 'https:')) {
+      googleIssues.push(`GOOGLE_DRIVE_OAUTH_REDIRECT_URI ${url ? 'must be https in live mode' : 'is not a URL'}`);
+      googleRedirect = undefined;
+    }
+  }
+  if (driveMode === 'live') {
+    if (appEnv === 'test') add('GOOGLE_DRIVE_STORAGE_MODE', 'live is refused when APP_ENV=test (tests never call Google)');
+    if (data.CREDENTIAL_ENCRYPTION_KEY === undefined) add('CREDENTIAL_ENCRYPTION_KEY', 'is required when GOOGLE_DRIVE_STORAGE_MODE=live (refresh tokens are stored encrypted)');
+    if (!data.GOOGLE_DRIVE_COMPLIANCE_APPROVED) googleIssues.push('GOOGLE_DRIVE_COMPLIANCE_APPROVED is not true');
+    if (!data.GOOGLE_DRIVE_APPROVAL_REFERENCE) googleIssues.push('GOOGLE_DRIVE_APPROVAL_REFERENCE is empty');
+    if (!googleClientId && !googleIssues.some((i) => i.startsWith('GOOGLE_OAUTH_CLIENT_ID'))) googleIssues.push('GOOGLE_OAUTH_CLIENT_ID is not set');
+    if (!googleClientSecret && !googleIssues.some((i) => i.startsWith('GOOGLE_OAUTH_CLIENT_SECRET'))) googleIssues.push('GOOGLE_OAUTH_CLIENT_SECRET is not set');
+    if (!googleRedirect && !googleIssues.some((i) => i.startsWith('GOOGLE_DRIVE_OAUTH_REDIRECT_URI'))) googleIssues.push('GOOGLE_DRIVE_OAUTH_REDIRECT_URI is not set');
+    if (data.GOOGLE_DRIVE_API_BASE_URL) warnings.push('GOOGLE_DRIVE_API_BASE_URL is ignored in live mode (the real Google endpoints are fixed); remove it.');
+    if (googleIssues.length) warnings.push(`GOOGLE_DRIVE_STORAGE_MODE=live, but Google Drive stays unavailable (documents stay on this server) until fixed: ${googleIssues.join('; ')}.`);
+  } else if (googleIssues.length) warnings.push(`Google Drive settings ignored: ${googleIssues.join('; ')}.`);
+  if (driveMode === 'off' && data.GOOGLE_DRIVE_COMPLIANCE_APPROVED) warnings.push('GOOGLE_DRIVE_COMPLIANCE_APPROVED=true has no effect while GOOGLE_DRIVE_STORAGE_MODE=off.');
+
   // ---- Registration verification providers ----
   const gstProvider = data.GST_VERIFICATION_PROVIDER ?? (appEnv === 'production' ? 'disabled' : 'dev-accept');
   if (appEnv === 'production' && gstProvider === 'dev-accept') add('GST_VERIFICATION_PROVIDER', 'dev-accept is for development only and is refused when APP_ENV=production');
   const scanMode = data.MALWARE_SCAN_MODE ?? (appEnv === 'production' ? 'clamav' : 'dev_skip');
-  if (appEnv === 'production' && scanMode === 'dev_skip') add('MALWARE_SCAN_MODE', 'dev_skip is for development only: production must scan customer uploads (clamav)');
+  if (appEnv === 'production' && scanMode === 'dev_skip') add('MALWARE_SCAN_MODE', 'dev_skip is for development only: production must scan customer uploads (clamav), or say MALWARE_SCAN_MODE=off on purpose');
+  if (scanMode === 'off') warnings.push('MALWARE_SCAN_MODE=off: uploaded files are NOT checked for viruses (only file type and size). Install ClamAV and set MALWARE_SCAN_MODE=clamav when you can.');
   const pushTransport = data.PUSH_TRANSPORT ?? (appEnv === 'production' ? 'disabled' : 'outbox');
   if (appEnv === 'production' && pushTransport === 'outbox') add('PUSH_TRANSPORT', 'outbox is for development only and is refused when APP_ENV=production');
 
@@ -444,6 +521,10 @@ export const parseEnv = (source: Record<string, string | undefined>): ParseEnvRe
       SMTP_FROM_EMAIL: fromEmail,
       EMAIL_QUEUE_ENABLED: queueEnabled,
       EMAIL_ASSET_BASE_URL: data.EMAIL_ASSET_BASE_URL?.replace(/\/+$/, ''),
+      GOOGLE_OAUTH_CLIENT_ID: googleClientId,
+      GOOGLE_OAUTH_CLIENT_SECRET: googleClientSecret,
+      GOOGLE_DRIVE_OAUTH_REDIRECT_URI: googleRedirect,
+      GOOGLE_DRIVE_APPROVAL_REFERENCE: data.GOOGLE_DRIVE_APPROVAL_REFERENCE || undefined,
     },
   };
 };

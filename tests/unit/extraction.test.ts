@@ -276,6 +276,27 @@ test('not a PDF and oversized uploads are refused before any job or charge', asy
   assert.deepEqual(await leftovers(), [], 'refused uploads are deleted');
 });
 
+test('security audit: an infected PDF (or a scanner that cannot answer) is refused before any job or charge', async () => {
+  const { setScanner } = await import('../../src/modules/tenant/vault/vault.storage.js');
+  const who = await company();
+  try {
+    setScanner({ name: 'fake', scan: async () => 'infected' as const });
+    const infected = await upload(who, await textPdf(2));
+    assert.equal(infected.status, 422);
+    assert.equal(infected.json.code, 'FILE_BLOCKED');
+    setScanner({ name: 'fake', scan: async () => 'error' as const });
+    const unchecked = await upload(who, await textPdf(2));
+    assert.equal(unchecked.status, 503);
+    assert.equal(unchecked.json.code, 'SCAN_UNAVAILABLE');
+  } finally {
+    setScanner(null);
+  }
+  assert.equal(await m.ExtractionJob.countDocuments({ tenantId: who.tenantId }), 0);
+  assert.equal(await creditsUsed(who), 0);
+  await new Promise((r) => setTimeout(r, 200));
+  assert.deepEqual(await leftovers(), [], 'refused uploads are deleted');
+});
+
 test('switched off or missing key: uploads refused (no charge); key gone after acceptance -> refunded', async () => {
   const who = await company();
   m.env.AI_EXTRACTION_ENABLED = false;

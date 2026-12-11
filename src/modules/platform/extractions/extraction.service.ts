@@ -34,6 +34,7 @@ import { runWithContext } from '../../../core/context/requestContext.js';
 import { tenantModels } from '../../../core/db/tenantModels.js';
 import { resolveModels } from '../../../core/middlewares/tenantContext.middleware.js';
 import { getDocumentStore } from '../../tenant/policies/policyDocuments.js';
+import { assertCleanUpload } from '../../tenant/vault/vault.storage.js';
 import { Tenant, ITenant } from '../tenants/tenant.model.js';
 import { ExtractionJob, ExtractionResult, IExtractionJob, ACTIVE_EXTRACTION_STATUSES, ExtractionStatus } from './extractionJob.model.js';
 import { assertCanMove, lifecycleOf } from './extractionLifecycle.js';
@@ -179,6 +180,14 @@ export const submit = async (input: { tenantId: Types.ObjectId; userId: Types.Ob
   if (!upload.size || !(await looksLikePdf(upload.path))) {
     await removeQuietly(upload.path);
     throw ApiError.badRequest('Only PDF files can be read. This file is not a PDF.', 'NOT_A_PDF');
+  }
+  // The PDF may become the policy's document, which customers open in the app: scan it before
+  // anything is charged or kept.
+  try {
+    await assertCleanUpload(upload.path);
+  } catch (error) {
+    await removeQuietly(upload.path);
+    throw error;
   }
   const sha256 = await sha256File(upload.path);
   const store = getTempFileStore();
