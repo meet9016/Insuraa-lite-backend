@@ -74,7 +74,12 @@ export const storageAccountSchema = new Schema<IStorageAccount>(
       usageInDrive: { type: Number, default: 0 },
       checkedAt: { type: Date, default: null },
     },
-    lastWarningLevel: { type: Number, default: null, enum: [null, 70, 80, 90, 95] },
+    // Not `enum: [null, ...]`: some mongoose versions crash at startup on a null first enum value.
+    lastWarningLevel: {
+      type: Number,
+      default: null,
+      validate: { validator: (v: number | null) => v === null || [70, 80, 90, 95].includes(v), message: 'lastWarningLevel must be null, 70, 80, 90 or 95' },
+    },
     lastError: { type: new Schema({ code: { type: String, match: /^[A-Z_]{1,60}$/, required: true }, at: { type: Date, required: true } }, { _id: false }), default: null },
     connectedBy: { type: Schema.Types.ObjectId, required: true },
     connectedAt: { type: Date, required: true },
