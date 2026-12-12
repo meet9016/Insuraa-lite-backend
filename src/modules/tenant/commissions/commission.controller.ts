@@ -10,6 +10,7 @@ import { indiaDay, sendCsv } from '../../../core/http/csv.js';
 import { ApiError } from '../../../core/http/apiError.js';
 import * as CommissionService from './commission.service.js';
 import * as PaymentService from './commissionPayment.service.js';
+import { sendStoredDocument } from '../../platform/storage/documentDelivery.js';
 import { CommissionExportQuery, CommissionFilters, EligibleQuery, ListCommissionsQuery, ListPaymentsQuery } from './commission.validation.js';
 
 const actor = (req: Request) => new Types.ObjectId(req.auth!.sub);
@@ -98,12 +99,6 @@ export const attachPayment = async (req: Request, res: Response): Promise<void> 
 };
 
 export const paymentAttachment = async (req: Request, res: Response): Promise<void> => {
-  const { stream, fileName } = await PaymentService.attachment(String(req.params.id));
-  res.setHeader('Content-Type', 'application/pdf');
-  res.setHeader('Content-Disposition', `inline; filename="${fileName.replace(/[^\w.\- ]+/g, '_')}"`);
-  res.setHeader('Cache-Control', 'private, no-store');
-  res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('Content-Security-Policy', "sandbox; default-src 'none'");
-  stream.on('error', () => res.destroy());
-  stream.pipe(res);
+  const { content, fileName, sizeBytes, etag } = await PaymentService.attachment(String(req.params.id));
+  await sendStoredDocument(req, res, { content, fileName, mimeType: 'application/pdf', sizeBytes, etag });
 };

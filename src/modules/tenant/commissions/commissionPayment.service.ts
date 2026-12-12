@@ -25,7 +25,8 @@ import * as AuditService from '../../platform/audit/audit.service.js';
 import { assertObjectId, currentAgentId } from '../policies/policyAccess.js';
 import { getDocumentStore } from '../policies/policyDocuments.js';
 import { queueForDrive } from '../../platform/storage/driveDocuments.js';
-import { openStored } from '../../platform/storage/documentStorage.js';
+import { prepareStored } from '../../platform/storage/documentStorage.js';
+import { documentEtag } from '../../platform/storage/documentDelivery.js';
 import { assertCleanUpload } from '../vault/vault.storage.js';
 import { agentRefs } from '../agents/agent.directory.js';
 import { ICommission } from './commission.model.js';
@@ -356,9 +357,9 @@ export const attachment = async (id: string) => {
   const row = await tenantModels().CommissionPayment.findOne({ _id: new Types.ObjectId(id), ...paymentScope() }).select('attachment').lean();
   if (!row?.attachment) throw ApiError.notFound('No attachment on this payment.');
   const att = row.attachment;
-  const stream = await openStored(att, att.documentId, () => getDocumentStore().open(getContext()!.tenantId!.toString(), att.documentId));
-  if (!stream) throw ApiError.notFound('The attachment is no longer available.');
-  return { stream, fileName: row.attachment.fileName };
+  const tenantId = getContext()!.tenantId!.toString();
+  const content = await prepareStored(att, att.documentId, (range) => getDocumentStore().open(tenantId, att.documentId, range));
+  return { content, fileName: att.fileName, sizeBytes: att.sizeBytes ?? null, etag: documentEtag('attachment', att.documentId, att.sizeBytes) };
 };
 
 /** Unallocated money per direction, for the same filters as the page. */

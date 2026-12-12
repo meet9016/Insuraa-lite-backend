@@ -21,8 +21,8 @@ const TENANT_ID = /^[a-f0-9]{24}$/;
 export interface DocumentStore {
   /** Copies a local file in; returns the new document id. */
   saveCopy(tenantId: string, sourcePath: string): Promise<string>;
-  /** A readable stream of the document, or null when it doesn't exist. */
-  open(tenantId: string, documentId: string): Promise<fs.ReadStream | null>;
+  /** A readable stream of the document (or of one inclusive byte range), or null when it doesn't exist. */
+  open(tenantId: string, documentId: string, range?: { start: number; end: number } | null): Promise<fs.ReadStream | null>;
   remove(tenantId: string, documentId: string): Promise<void>;
 }
 
@@ -46,10 +46,10 @@ export class LocalDocumentStore implements DocumentStore {
     return documentId;
   }
 
-  async open(tenantId: string, documentId: string): Promise<fs.ReadStream | null> {
+  async open(tenantId: string, documentId: string, range?: { start: number; end: number } | null): Promise<fs.ReadStream | null> {
     const file = this.fileOf(tenantId, documentId);
     if (!(await fsp.access(file).then(() => true, () => false))) return null;
-    return fs.createReadStream(file);
+    return fs.createReadStream(file, range ? { start: range.start, end: range.end } : undefined);
   }
 
   async remove(tenantId: string, documentId: string): Promise<void> {

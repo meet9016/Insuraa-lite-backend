@@ -55,6 +55,34 @@ export class MockGoogleDrive {
   grant = { scope: 'openid https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/drive.file', email: 'agency.owner@example.com', emailVerified: true, aud: MOCK_CLIENT_ID, sub: '109876543210', refresh: true };
   corruptNextUpload = false;
   lastTokenRequest: URLSearchParams | null = null;
+  /** The change feed: one entry per change, in order; a page token is a position in it. */
+  readonly changeLog: { fileId: string; removed: boolean }[] = [];
+  /** Changes per page of the feed (small in tests, to exercise paging). */
+  changesPageSize = 1000;
+
+  private logChange(fileId: string, removed = false) {
+    this.changeLog.push({ fileId, removed });
+  }
+  /** As if someone moved the file to the trash in Drive (outside Insuraa). */
+  trashExternally(fileId: string) {
+    this.files.get(fileId)!.trashed = true;
+    this.logChange(fileId);
+  }
+  /** As if someone restored it from the trash. */
+  untrashExternally(fileId: string) {
+    this.files.get(fileId)!.trashed = false;
+    this.logChange(fileId);
+  }
+  /** As if someone deleted it for good (emptied the trash). */
+  deleteExternally(fileId: string) {
+    this.files.delete(fileId);
+    this.logChange(fileId, true);
+  }
+  /** As if someone replaced its content (a new version) in Drive. */
+  changeContentExternally(fileId: string, bytes: Buffer) {
+    this.files.get(fileId)!.bytes = bytes;
+    this.logChange(fileId);
+  }
 
   /** A refresh token the fake accepts (as if an account were connected). */
   issueRefreshToken(): string {
@@ -95,6 +123,7 @@ export class MockGoogleDrive {
     this.corruptNextUpload = false;
     const f: FakeFile = { id, name: String(meta.name), mimeType: String(meta.mimeType ?? 'application/octet-stream'), parents: (meta.parents as string[]) ?? ['root'], appProperties: (meta.appProperties as Record<string, string>) ?? {}, bytes: stored, trashed: false };
     this.files.set(id, f);
+    this.logChange(id);
     return json(200, this.fileMeta(f));
   }
 
@@ -213,15 +242,39 @@ export class MockGoogleDrive {
       return this.create(s.meta, body);
     }
     if (method === 'GET' && p === '/drive/v3/about') return json(200, { storageQuota: this.quota, user: { emailAddress: this.grant.email } });
+    if (method === 'GET' && p === '/drive/v3/changes/startPageToken') return json(200, { startPageToken: String(this.changeLog.length) });
+    if (method === 'GET' && p === '/drive/v3/changes') {
+      const from = Number(url.searchParams.get('pageToken'));
+      if (!Number.isInteger(from) || from < 0 || from > this.changeLog.length) return json(400, { error: { code: 400, message: 'Invalid page token', errors: [{ reason: 'invalid' }] } });
+      const slice = this.changeLog.slice(from, from + this.changesPageSize);
+      const to = from + slice.length;
+      const changes = slice.map((c) => {
+        const f = this.files.get(c.fileId);
+        return c.removed || !f ? { fileId: c.fileId, removed: true } : { fileId: c.fileId, removed: false, file: { id: f.id, trashed: f.trashed, md5Checksum: this.fileMeta(f).md5Checksum, appProperties: f.appProperties } };
+      });
+      return json(200, to < this.changeLog.length ? { changes, nextPageToken: String(to) } : { changes, newStartPageToken: String(to) });
+    }
     const file = /^\/drive\/v3\/files\/([A-Za-z0-9_-]+)$/.exec(p);
     if (file) {
       const f = this.files.get(file[1]);
       if (!f) return json(404, { error: { code: 404, message: 'File not found', errors: [{ reason: 'notFound' }] } });
-      if (method === 'GET' && url.searchParams.get('alt') === 'media') return new Response(new Uint8Array(f.bytes), { status: 200, headers: { 'Content-Type': f.mimeType } });
+      if (method === 'GET' && url.searchParams.get('alt') === 'media') {
+        // Like Google: one byte range (Range: bytes=a-b) is answered with 206 and only those bytes.
+        const r = /^bytes=(\d+)-(\d*)$/.exec(headers.get('range') ?? '');
+        if (r && Number(r[1]) < f.bytes.length) {
+          const start = Number(r[1]);
+          const end = Math.min(r[2] ? Number(r[2]) : f.bytes.length - 1, f.bytes.length - 1);
+          return new Response(new Uint8Array(f.bytes.subarray(start, end + 1)), { status: 206, headers: { 'Content-Type': f.mimeType, 'Content-Range': `bytes ${start}-${end}/${f.bytes.length}`, 'Content-Length': String(end - start + 1) } });
+        }
+        return new Response(new Uint8Array(f.bytes), { status: 200, headers: { 'Content-Type': f.mimeType, 'Content-Length': String(f.bytes.length) } });
+      }
       if (method === 'GET') return json(200, this.fileMeta(f));
       if (method === 'PATCH') {
         const patch = JSON.parse(body.toString('utf8'));
-        if (patch.trashed === true) f.trashed = true;
+        if (patch.trashed === true) {
+          f.trashed = true;
+          this.logChange(f.id);
+        }
         return json(200, { id: f.id });
       }
     }

@@ -316,7 +316,12 @@ test('files: content checked, scanned, opened, attached to a note, hidden when d
     assert.equal(JSON.stringify(await Files.list(id, {})).includes('storageKey'), false);
     const opened = await Files.open(id, f._id);
     assert.equal(opened.mimeType, 'application/pdf');
-    opened.stream.destroy();
+    // Nothing is read until asked (documentDelivery.ts); then the stored PDF comes back.
+    const read = await opened.content.open();
+    assert.equal(read!.status, 200);
+    const first = (await read!.stream.toArray())[0] as Buffer;
+    assert.equal(first.subarray(0, 5).toString(), '%PDF-');
+    assert.match(opened.etag, /^"[A-Za-z0-9_-]{32}"$/);
     const note = await Notes.create(id, { type: 'General', content: 'got PAN', attachmentIds: [f._id] }, ownerActor);
     assert.equal(note.attachments[0]._id, f._id);
     const other = await newCustomer('Files other');
@@ -345,7 +350,7 @@ test('policy PDFs are listed with the files, not copied; merging moves notes and
     assert.deepEqual((await Files.list(from._id.toString(), {})).map((x) => x.source).sort(), ['file', 'policy']);
     await Customers.merge(from._id.toString(), into._id.toString(), owner);
     assert.equal((await Files.list(into._id.toString(), {})).length, 2);
-    (await Files.open(into._id.toString(), f._id)).stream.destroy();
+    assert.ok(await (await Files.open(into._id.toString(), f._id)).content.open(), 'opens under the merged customer');
     assert.ok((await Timeline.timeline(into._id.toString(), tl())).events.some((e) => e.text === 'kept'));
   });
 });

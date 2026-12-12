@@ -39,7 +39,8 @@ export interface StoredRef {
 
 export interface CustomerDocumentStore {
   put(ref: StoredRef, sourcePath: string): Promise<string>;
-  open(storageKey: string): Promise<Readable | null>;
+  /** The file (or one inclusive byte range of it), or null when it doesn't exist. */
+  open(storageKey: string, range?: { start: number; end: number } | null): Promise<Readable | null>;
   remove(storageKey: string): Promise<void>;
   removeTenant(tenantId: string): Promise<void>;
 }
@@ -75,11 +76,11 @@ export class LocalVaultStore implements CustomerDocumentStore {
     return key;
   }
 
-  async open(storageKey: string): Promise<Readable | null> {
+  async open(storageKey: string, range?: { start: number; end: number } | null): Promise<Readable | null> {
     const file = this.fromKey(storageKey);
     const real = await fsp.realpath(file).catch(() => null);
     if (!real || !real.startsWith(this.root + path.sep)) return null;
-    return fs.createReadStream(real);
+    return fs.createReadStream(real, range ? { start: range.start, end: range.end } : undefined);
   }
 
   async remove(storageKey: string): Promise<void> {

@@ -235,6 +235,17 @@ const envSchema = z.object({
   // Move documents still on the server (stored before Drive was connected, or while it was
   // disconnected or full) to the agency's Drive in the background, freeing the server. Default on.
   GOOGLE_DRIVE_MOVE_EXISTING: z.enum(['true', 'false'], { message: 'must be true or false' }).default('true').transform((v) => v === 'true'),
+  // Short-lived, in-memory copies of documents read from Google Drive (storage/documentCache.ts), so a
+  // document opened again is not fetched from Google again. Memory only, never written to disk; per
+  // server process; keyed by agency, account, file and checksum. 0 MB turns it off.
+  DOCUMENT_CACHE_MB: int('64', 2048),
+  // Larger documents are streamed from Google every time and never kept.
+  DOCUMENT_CACHE_MAX_FILE_MB: int('8', 50),
+  // How long a kept copy may be served (seconds).
+  DOCUMENT_CACHE_TTL_SECONDS: int('900', 86400),
+  // How long Google's answer "this file is still ours, unchanged, not in the trash" is trusted before
+  // it is asked again (seconds). A file trashed in Drive can still be opened for at most this long.
+  DRIVE_VERIFY_TTL_SECONDS: int('300', 3600),
   EXTRACTION_NODE_ID: z.string().regex(/^[A-Za-z0-9._-]{1,64}$/, { message: 'may only use letters, digits, . _ - (max 64)' }).optional(),
 });
 

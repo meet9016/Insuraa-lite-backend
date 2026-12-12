@@ -24,7 +24,8 @@ import { policyScope } from '../policies/policyAccess.js';
 import { accessibleCustomer, customerPolicy, recordScope } from '../customers/customerRecords.js';
 import { cleanName, getScanner, getVaultStore, inspectUpload } from '../vault/vault.storage.js';
 import { queueForDrive, storageBadge } from '../../platform/storage/driveDocuments.js';
-import { openStored } from '../../platform/storage/documentStorage.js';
+import { prepareStored } from '../../platform/storage/documentStorage.js';
+import { documentEtag } from '../../platform/storage/documentDelivery.js';
 import { FileCategory, ICustomerFile } from './customerFile.model.js';
 
 export interface FileActor {
@@ -132,10 +133,10 @@ const EXT: Record<string, string> = { 'application/pdf': '.pdf', 'image/jpeg': '
 
 export const open = async (customerId: string, fileId: string) => {
   const file = await load(customerId, fileId);
-  const stream = await openStored(file, file._id.toString(), () => getVaultStore().open(file.storageKey));
-  if (!stream) throw ApiError.notFound('Document file not found');
+  // Nothing is read yet: the route answers "not modified" or reads only the part asked for.
+  const content = await prepareStored(file, file._id.toString(), (range) => getVaultStore().open(file.storageKey, range));
   const fileName = /\.(pdf|jpe?g|png)$/i.test(file.name) ? file.name : `${file.name}${EXT[file.mimeType] ?? ''}`;
-  return { stream, mimeType: file.mimeType, sizeBytes: file.sizeBytes, fileName };
+  return { content, mimeType: file.mimeType, sizeBytes: file.sizeBytes, fileName, etag: documentEtag('file', file._id.toString(), file.sha256, file.sizeBytes) };
 };
 
 export const remove = async (customerId: string, fileId: string, actor: FileActor) => {

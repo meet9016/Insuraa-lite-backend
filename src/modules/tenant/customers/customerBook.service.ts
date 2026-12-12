@@ -423,6 +423,8 @@ export const profile = async (id: string) => {
       insuredPersons: (p.insuredPersons ?? []).map((ip) => ({ name: ip.name, relationship: ip.relationship ?? null })),
       nominee: p.nominee?.name ? { name: p.nominee.name, relationship: p.nominee.relationship ?? null } : null,
       familyGroupId: p.familyGroupId?.toString() ?? null,
+      /** The policy PDFs (names only), so the page can offer View and Download. */
+      documents: (p.documents ?? []).map((d) => ({ documentId: d.documentId, fileName: d.fileName, sizeBytes: d.sizeBytes })),
     })),
     // Policy terms in date order: the customer's renewal history.
     renewals: [...policies].sort((a, b) => a.startDate.getTime() - b.startDate.getTime()).map((p) => ({ policyNumber: p.policyNumber, insurer: p.insurer, startDate: p.startDate, endDate: p.endDate, status: effectiveStatus(p) })),

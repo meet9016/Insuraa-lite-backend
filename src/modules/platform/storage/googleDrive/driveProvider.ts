@@ -15,14 +15,26 @@
  * content always flows through Insuraa's permission-checked endpoints, never a Drive link.
  * Delete moves the file to the Drive trash (recoverable by the tenant), never a permanent delete.
  *
+ * Speed (documentCache.ts, when caches are given):
+ * - Google's answer to the check above is trusted for a short time (DRIVE_VERIFY_TTL_SECONDS), so a
+ *   document opened again needs no metadata call. Any failed check forgets the file at once.
+ * - On a first open the check and the download start together; the download's bytes are only passed
+ *   on after the check succeeded (otherwise the download is cancelled).
+ * - Whole documents up to DOCUMENT_CACHE_MAX_FILE_MB are kept in memory for a short time while they
+ *   stream to the first user (kept only when their MD5 equals the stored one), and requests for a
+ *   document already being downloaded wait for that download instead of starting another.
+ * - A byte range is read from memory when the document is kept, otherwise asked from Google.
+  *
  * Folders (found by stored id, never by name; names use the existing customer code and policy number):
  *   Insuraa/Customers/<CODE> - <Name>/KYC & Identity | Policies/<policy number> | Claims |
  *     Payments & Receipts | Medical | Other
  *   Insuraa/Agency/Commission Payments
  */
-import { Readable } from 'node:stream';
+import crypto from 'node:crypto';
+import { Readable, Transform, pipeline } from 'node:stream';
+import { DriveCaches, driveCacheKey, forgetFile } from '../documentCache.js';
 import { DocumentClass, GoogleDriveLocation, isDriveEligible } from '../storageLocation.js';
-import { DriveClient } from './driveClient.js';
+import { ByteRange, DriveClient, VERIFY_FIELDS } from './driveClient.js';
 import { DriveError } from './driveErrors.js';
 
 export interface DriveAccountRef {
@@ -94,8 +106,62 @@ export interface PutInput {
   fileId?: string | null;
 }
 
+/** A document's content as opened: the whole file (200) or the range asked for (206). */
+export interface OpenedContent {
+  stream: Readable;
+  status: 200 | 206;
+  /** Where the bytes came from (tests, logs): memory, Google, or the server disk (documentStorage.ts). */
+  source: 'cache' | 'drive' | 'server';
+}
+
+const fromBuffer = (bytes: Buffer, range?: ByteRange | null): OpenedContent => {
+  if (!range) return { stream: Readable.from([bytes]), status: 200, source: 'cache' };
+  if (range.start >= bytes.length) throw new DriveError('DRIVE_BAD_REQUEST', 'Invalid byte range.');
+  return { stream: Readable.from([bytes.subarray(range.start, Math.min(range.end, bytes.length - 1) + 1)]), status: 206, source: 'cache' };
+};
+
+/**
+ * Passes the bytes through unchanged and collects them (up to `max`). `done` gets the bytes when the
+ * whole stream ended and their MD5 equals `md5`, otherwise null (too big, cut off, different).
+ */
+const collector = (max: number, md5: string, done: (bytes: Buffer | null) => void) => {
+  const chunks: Buffer[] = [];
+  const hash = crypto.createHash('md5');
+  let size = 0;
+  let keep = true;
+  let settled = false;
+  const settle = (bytes: Buffer | null) => {
+    if (settled) return;
+    settled = true;
+    done(bytes);
+  };
+  return new Transform({
+    transform(chunk: Buffer, _enc, cb) {
+      if (keep) {
+        size += chunk.length;
+        if (size > max) {
+          keep = false;
+          chunks.length = 0;
+        } else {
+          chunks.push(chunk);
+          hash.update(chunk);
+        }
+      }
+      cb(null, chunk);
+    },
+    flush(cb) {
+      settle(keep && hash.digest('hex') === md5 ? Buffer.concat(chunks, size) : null);
+      cb();
+    },
+    destroy(err, cb) {
+      settle(null);
+      cb(err);
+    },
+  });
+};
+
 export class GoogleDriveProvider {
-  constructor(private readonly deps: { client: (account: DriveAccountRef) => DriveClient; folders: FolderStore; currentTenantId: () => string | null }) {}
+  constructor(private readonly deps: { client: (account: DriveAccountRef) => DriveClient; folders: FolderStore; currentTenantId: () => string | null; caches?: DriveCaches }) {}
 
   private check(account: DriveAccountRef, kind?: DocumentClass) {
     const tenantId = this.deps.currentTenantId();
@@ -155,20 +221,105 @@ export class GoogleDriveProvider {
     return { provider: 'google_drive', accountId: input.account._id, fileId: id, folderId, md5 };
   }
 
-  /** The file's content, after checking it is still this tenant's document and unchanged. */
-  async open(account: DriveAccountRef, loc: GoogleDriveLocation, documentId: string): Promise<Readable> {
-    const tenantId = this.checkLocation(account, loc);
-    const client = this.deps.client(account);
-    const meta = await client.metadata(loc.fileId);
+  /** Google's answer that the file is still this tenant's document, not trashed and unchanged. */
+  private async verify(client: DriveClient, loc: GoogleDriveLocation, tenantId: string, documentId: string): Promise<void> {
+    const meta = await client.metadata(loc.fileId, VERIFY_FIELDS);
     if (meta.trashed) throw new DriveError('DRIVE_FILE_MISSING', 'The file was moved to the Google Drive trash.');
     if (meta.appProperties?.insuraaTenant !== tenantId || meta.appProperties?.insuraaDoc !== documentId) throw new DriveError('DRIVE_TENANT_MISMATCH', 'The Drive file does not belong to this document.');
     if (meta.md5Checksum !== loc.md5) throw new DriveError('DRIVE_CHECKSUM_MISMATCH', 'The file was changed in Google Drive after it was stored.');
-    return client.download(loc.fileId);
+  }
+
+  /** The file's content, after checking it is still this tenant's document and unchanged. */
+  async open(account: DriveAccountRef, loc: GoogleDriveLocation, documentId: string): Promise<Readable> {
+    return (await this.openContent(account, loc, documentId)).stream;
+  }
+
+  /**
+   * The file's content (or one byte range of it), after the same checks as open(). `range` must
+   * already be checked against the document's size (documentDelivery.ts).
+   */
+  async openContent(account: DriveAccountRef, loc: GoogleDriveLocation, documentId: string, range?: ByteRange | null): Promise<OpenedContent> {
+    const tenantId = this.checkLocation(account, loc);
+    const client = this.deps.client(account);
+    const c = this.deps.caches;
+    if (!c) {
+      await this.verify(client, loc, tenantId, documentId);
+      const m = await client.media(loc.fileId, range);
+      return { stream: m.stream, status: m.status, source: 'drive' };
+    }
+    const key = driveCacheKey({ tenantId, accountId: account._id, fileId: loc.fileId, md5: loc.md5, documentId });
+    const verified = () =>
+      c.verified.has(key)
+        ? Promise.resolve()
+        : c.verifying.run(key, async () => {
+            try {
+              await this.verify(client, loc, tenantId, documentId);
+            } catch (error) {
+              forgetFile(c, tenantId, account._id, loc.fileId);
+              throw error;
+            }
+            c.verified.add(key);
+          });
+
+    const kept = c.content.get(key);
+    if (kept) {
+      await verified();
+      return fromBuffer(kept, range);
+    }
+    const loading = c.loading.get(key);
+    if (loading) {
+      const bytes = await loading;
+      if (bytes) {
+        await verified();
+        return fromBuffer(bytes, range);
+      }
+    }
+
+    // A whole-document read announces itself at once (before any await), so that requests arriving
+    // meanwhile wait for its bytes instead of downloading again. Resolved with null as soon as it
+    // turns out the bytes will not be kept (too big, failed): those requests then read on their own.
+    let finish: ((bytes: Buffer | null) => void) | null = null;
+    let whole: Promise<Buffer | null> | null = null;
+    if (!range && !c.loading.has(key) && c.content.enabled) {
+      whole = new Promise<Buffer | null>((resolve) => (finish = resolve));
+      c.loading.set(key, whole);
+    }
+    const settle = (bytes: Buffer | null) => {
+      if (!whole) return;
+      if (bytes) c.content.set(key, bytes); // served later only after a fresh check (verified())
+      if (c.loading.get(key) === whole) c.loading.delete(key);
+      finish!(bytes);
+      whole = null;
+    };
+
+    // Check and download together; nothing is passed on before the check succeeded.
+    const check = verified();
+    const media = client.media(loc.fileId, range);
+    media.catch(() => undefined); // a failed download is reported below, after the check
+    let m: Awaited<typeof media>;
+    try {
+      await check;
+      m = await media;
+    } catch (error) {
+      media.then((r) => r.stream.destroy(), () => undefined);
+      settle(null);
+      throw error;
+    }
+    // Only whole documents small enough to keep (an unknown length is cut off at the limit).
+    if (!whole || m.status !== 200 || !c.content.accepts(m.length ?? 0)) {
+      settle(null);
+      return { stream: m.stream, status: m.status, source: 'drive' };
+    }
+    // Stream to this user while keeping a copy.
+    const tee = collector(c.content.maxItemBytes, loc.md5, settle);
+    pipeline(m.stream, tee, () => undefined);
+    return { stream: tee, status: 200, source: 'drive' };
   }
 
   /** Moves the file to the tenant's Drive trash (after Insuraa's own retention period). */
   async remove(account: DriveAccountRef, loc: GoogleDriveLocation): Promise<void> {
-    this.checkLocation(account, loc);
+    const tenantId = this.checkLocation(account, loc);
+    if (this.deps.caches) forgetFile(this.deps.caches, tenantId, account._id, loc.fileId);
     await this.deps.client(account).trash(loc.fileId);
   }
 

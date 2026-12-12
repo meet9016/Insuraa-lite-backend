@@ -6,10 +6,15 @@
  *   dropped when the account is disconnected or reconnected.
  * - The refresh token is read from the encrypted credential store each time a new access token is
  *   needed (driveTokens.ts); it never leaves this process.
+ * - Documents read from Drive are kept briefly in this process's memory (documentCache.ts, sizes
+ *   and times from DOCUMENT_CACHE_* / DRIVE_VERIFY_TTL_SECONDS); an account's entries are dropped
+ *   together with its access token.
  * - Tests replace fetch (a fake Google) and the retry timing with setDriveTestHooks().
  */
 import { Types } from 'mongoose';
+import { env } from '../../../config/env.js';
 import { getTenantId } from '../../../core/context/requestContext.js';
+import { createDriveCaches, DriveCaches, forgetAccount } from './documentCache.js';
 import { DriveClient, DriveClientOptions } from './googleDrive/driveClient.js';
 import { driveGateFromEnv, oauthClientFromEnv } from './googleDrive/driveConfig.js';
 import { DriveError } from './googleDrive/driveErrors.js';
@@ -25,16 +30,31 @@ interface TestHooks {
   client?: Partial<Pick<DriveClientOptions, 'maxRetries' | 'retryBaseMs' | 'sleep' | 'timeoutMs'>>;
   gate?: DriveGate;
   oauth?: OAuthClientConfig | null;
+  /** Cache sizes and times instead of the environment's (0 turns a cache off). */
+  cache?: { maxBytes: number; maxItemBytes: number; ttlMs: number; verifyTtlMs: number };
 }
 let hooks: TestHooks = {};
 let gate: DriveGate | null = null;
 const tokenSources = new Map<string, RefreshingTokenSource>();
+let caches: DriveCaches | null = null;
+
+/** This process's Drive document caches (documentCache.ts). */
+export const driveCaches = (): DriveCaches =>
+  (caches ??= createDriveCaches(
+    hooks.cache ?? {
+      maxBytes: env.DOCUMENT_CACHE_MB * 1024 * 1024,
+      maxItemBytes: env.DOCUMENT_CACHE_MAX_FILE_MB * 1024 * 1024,
+      ttlMs: env.DOCUMENT_CACHE_TTL_SECONDS * 1000,
+      verifyTtlMs: env.DRIVE_VERIFY_TTL_SECONDS * 1000,
+    }
+  ));
 
 /** Tests only: a fake Google, fast retries, an explicit gate or OAuth client. */
 export const setDriveTestHooks = (next: TestHooks) => {
   hooks = next;
   gate = null;
   tokenSources.clear();
+  caches = null;
 };
 
 export const driveGate = (): DriveGate => hooks.gate ?? (gate ??= driveGateFromEnv());
@@ -89,9 +109,10 @@ const tokenSource = (account: DriveAccountRef) => {
   return source;
 };
 
-/** Forget the in-memory access token of an account (disconnect, reconnect, revoked). */
+/** Forget the in-memory access token and kept documents of an account (disconnect, reconnect, revoked). */
 export const forgetAccessTokens = (tenantId: string, accountId: string) => {
   tokenSources.delete(`${tenantId}:${accountId}`);
+  if (caches) forgetAccount(caches, tenantId, accountId);
 };
 
 export const clientFor = (account: DriveAccountRef): DriveClient =>
@@ -119,4 +140,4 @@ export const dbFolderStore: FolderStore = {
 };
 
 export const driveProvider = () =>
-  new GoogleDriveProvider({ client: clientFor, folders: dbFolderStore, currentTenantId: () => getTenantId()?.toString() ?? null });
+  new GoogleDriveProvider({ client: clientFor, folders: dbFolderStore, currentTenantId: () => getTenantId()?.toString() ?? null, caches: driveCaches() });

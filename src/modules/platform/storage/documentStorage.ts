@@ -7,12 +7,17 @@
  * account must be the current tenant's own (StorageAccount.tenantId = request tenant) - a location
  * naming another tenant's account is refused as "not found", and the provider checks the file's
  * private tenant/document markers and checksum (driveProvider.ts open()).
+ *
+ * prepareStored() does the same checks without reading anything yet: the caller can then answer
+ * "not modified" (documentDelivery.ts) without touching the disk or Google, or read one byte range.
  */
 import { Readable } from 'node:stream';
 import { Types } from 'mongoose';
-import { getContext, getTenantId } from '../../../core/context/requestContext.js';
+import { getContext, getTenantId, runWithContext } from '../../../core/context/requestContext.js';
 import { ApiError } from '../../../core/http/apiError.js';
+import { ByteRange } from './googleDrive/driveClient.js';
 import { DriveError } from './googleDrive/driveErrors.js';
+import { OpenedContent } from './googleDrive/driveProvider.js';
 import { accountRef, driveProvider } from './driveRuntime.js';
 import { locationOf } from './storageLocation.js';
 import { audit, markNeedsReconnect } from './storageAccount.service.js';
@@ -41,28 +46,62 @@ const toApiError = (e: DriveError): ApiError => {
   }
 };
 
+/** A stored document found and allowed, not read yet. */
+export interface StoredContent {
+  /** 'server' or 'google_drive' (where open() will read from). */
+  provider: 'local' | 'google_drive';
+  /**
+   * Reads the whole document, or one inclusive byte range already checked against its size.
+   * null: the server copy is missing (as the stores answer).
+   */
+  open(range?: ByteRange | null): Promise<OpenedContent | null>;
+}
+
 /**
- * The document's content. `local` opens the server copy (the store the record has always used).
- * Returns null when a server copy is missing, like the stores do.
+ * Checks where the document is and, for Drive, that the agency's account is its own and connected;
+ * reads nothing. `local` opens the server copy (optionally a byte range). open() runs in the request
+ * context of this call, so it may be called later (e.g. by the controller, outside the service).
  */
-export const openStored = async (record: { location?: unknown }, documentId: string, local: () => Promise<Readable | null>): Promise<Readable | null> => {
+export const prepareStored = async (record: { location?: unknown }, documentId: string, local: (range?: ByteRange | null) => Promise<Readable | null>): Promise<StoredContent> => {
   const loc = locationOf(record);
-  if (loc.provider === 'local') return local();
+  if (loc.provider === 'local') {
+    return {
+      provider: 'local',
+      async open(range) {
+        const stream = await local(range ?? null);
+        return stream ? { stream, status: range ? 206 : 200, source: 'server' } : null;
+      },
+    };
+  }
   const tenantId = getTenantId();
   if (!tenantId) throw ApiError.notFound('Document not found');
   const account = await StorageAccount.findOne({ _id: new Types.ObjectId(loc.accountId), tenantId }).lean();
   if (!account) throw ApiError.notFound('Document not found');
-  const userId = getContext()?.userId?.toString() ?? null;
   if (account.status !== 'connected') throw ApiError.conflict(NOT_CONNECTED, 'DRIVE_ACCOUNT_NOT_CONNECTED');
-  try {
-    return await driveProvider().open(accountRef(account), loc, documentId);
-  } catch (error) {
-    if (!(error instanceof DriveError)) throw error;
-    if (error.code === 'DRIVE_ACCESS_REVOKED') await markNeedsReconnect(account);
-    await audit({ action: error.code === 'DRIVE_TENANT_MISMATCH' ? 'document.access_denied' : 'document.download_failed', tenantId: tenantId.toString(), userId, storageAccountId: account._id.toString(), documentId: /^[a-f0-9]{24}$/.test(documentId) ? documentId : null, code: error.code });
-    throw toApiError(error);
-  }
+  const ctx = getContext()!;
+  const userId = ctx.userId?.toString() ?? null;
+  return {
+    provider: 'google_drive',
+    open: (range) =>
+      runWithContext(ctx, async () => {
+        try {
+          return await driveProvider().openContent(accountRef(account), loc, documentId, range ?? null);
+        } catch (error) {
+          if (!(error instanceof DriveError)) throw error;
+          if (error.code === 'DRIVE_ACCESS_REVOKED') await markNeedsReconnect(account);
+          await audit({ action: error.code === 'DRIVE_TENANT_MISMATCH' ? 'document.access_denied' : 'document.download_failed', tenantId: tenantId.toString(), userId, storageAccountId: account._id.toString(), documentId: /^[a-f0-9]{24}$/.test(documentId) ? documentId : null, code: error.code });
+          throw toApiError(error);
+        }
+      }),
+  };
 };
+
+/**
+ * The document's content. `local` opens the server copy (the store the record has always used).
+ * Returns null when a server copy is missing, like the stores do.
+ */
+export const openStored = async (record: { location?: unknown }, documentId: string, local: () => Promise<Readable | null>): Promise<Readable | null> =>
+  (await (await prepareStored(record, documentId, () => local())).open())?.stream ?? null;
 
 /**
  * Removes a stored document's content: server copy as before, or to the Drive trash (recoverable by

@@ -44,6 +44,8 @@ export interface IStorageAccount {
   connectedBy: Types.ObjectId;
   connectedAt: Date;
   disconnectedAt: Date | null;
+  /** Drive change feed (jobs/driveChanges.ts): where the next read starts, and when it last ran. Not secret. */
+  changes?: { token: string | null; checkedAt: Date | null } | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -84,6 +86,7 @@ export const storageAccountSchema = new Schema<IStorageAccount>(
     connectedBy: { type: Schema.Types.ObjectId, required: true },
     connectedAt: { type: Date, required: true },
     disconnectedAt: { type: Date, default: null },
+    changes: { type: new Schema({ token: { type: String, default: null, match: /^[A-Za-z0-9_-]{1,200}$/ }, checkedAt: { type: Date, default: null } }, { _id: false }), default: null },
   },
   { timestamps: true, strict: 'throw', toJSON: { versionKey: false } }
 );
@@ -124,6 +127,10 @@ export const locationSchema = new Schema(
     fileId: { type: String, default: null, match: DRIVE_ID },
     folderId: { type: String, default: null, match: DRIVE_ID },
     md5: { type: String, default: null, match: /^[a-f0-9]{32}$/ },
+    // Set by the Drive change feed (driveChanges.ts) when the file was trashed, deleted or changed in
+    // Drive; removed again when it is back unchanged. The record and its location are kept.
+    missingSince: { type: Date, default: undefined },
+    missingReason: { type: String, enum: ['trashed', 'deleted', 'changed'], default: undefined },
   },
   { _id: false }
 );

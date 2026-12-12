@@ -38,9 +38,12 @@ export const createApp = (): Application => {
       credentials: true,
       methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
       // Idempotency-Key: policy PDF uploads (a retried upload returns the same job, no second charge).
-      allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'X-Tenant-Id', 'X-CSRF-Protection', 'Idempotency-Key'],
+      // If-None-Match / Range / If-Range: documents the app already holds are only revalidated (304),
+      // or read in parts (platform/storage/documentDelivery.ts).
+      allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'X-Tenant-Id', 'X-CSRF-Protection', 'Idempotency-Key', 'If-None-Match', 'Range', 'If-Range'],
       // Exports: the file name, and whether the file holds only the first rows (core/http/csv.ts).
-      exposedHeaders: ['Content-Disposition', 'X-Export-Truncated'],
+      // Documents: their validator, size and the part sent.
+      exposedHeaders: ['Content-Disposition', 'X-Export-Truncated', 'ETag', 'Content-Length', 'Content-Range', 'Accept-Ranges'],
     })
   );
 

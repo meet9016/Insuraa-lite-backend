@@ -3,8 +3,12 @@
  * Insuraa created). Every request goes through gatedFetch (compliance gate, fixed endpoints, no
  * sharing). Used by the Drive provider (driveProvider.ts) for the background copy of new uploads.
  *
- * Methods: generateId, createFolder, upload, metadata, download, trash, about. There is deliberately
- * no method for permissions, sharing links, copying, listing a user's Drive or permanent deletion.
+ * Methods: generateId, createFolder, upload, metadata, media (download, optionally a byte range),
+ * trash, about, and the change feed (changesStartToken, changes), which under drive.file only reports
+ * files Insuraa created. There is deliberately no method for permissions, sharing links, copying,
+ * listing a user's Drive or permanent deletion.
+ * Batch requests (/batch/drive/v3) are deliberately not used: a batch body carries many requests in
+ * one, and every request must pass the sharing check in driveHttp.ts on its own.
  *
  * Reliability:
  * - Retries (default 4 after the first try) on network errors, timeouts, 408, 429, 5xx and Drive rate
@@ -27,6 +31,10 @@ import { TokenSource } from './driveOAuth.js';
 export const FOLDER_MIME = 'application/vnd.google-apps.folder';
 export const MULTIPART_LIMIT = 5 * 1024 * 1024;
 const FILE_FIELDS = 'id,md5Checksum,size,trashed,appProperties,parents,mimeType';
+/** What opening a stored document needs to check (driveProvider.ts open): nothing more. */
+export const VERIFY_FIELDS = 'id,md5Checksum,trashed,appProperties';
+const CHANGE_FIELDS = 'nextPageToken,newStartPageToken,changes(fileId,removed,file(id,trashed,md5Checksum,appProperties))';
+const PAGE_TOKEN = /^[A-Za-z0-9_-]{1,200}$/;
 const DRIVE_ID = /^[A-Za-z0-9_-]{10,200}$/;
 
 export interface DriveClientOptions {
@@ -49,6 +57,26 @@ export interface DriveFileMeta {
   appProperties?: Record<string, string>;
   parents?: string[];
   mimeType?: string;
+}
+
+/** One inclusive byte range of a file (HTTP Range: bytes=start-end). */
+export interface ByteRange {
+  start: number;
+  end: number;
+}
+
+export interface DriveMedia {
+  stream: Readable;
+  /** 206 when Google sent only the requested range, 200 for the whole file. */
+  status: 200 | 206;
+  /** Content-Length of what Google sends, when it said. */
+  length: number | null;
+}
+
+export interface DriveChange {
+  fileId: string;
+  removed: boolean;
+  file?: { id?: string; trashed?: boolean; md5Checksum?: string; appProperties?: Record<string, string> };
 }
 
 /** Private app properties Insuraa puts on everything it creates (visible only to Insuraa). */
@@ -125,9 +153,9 @@ export class DriveClient {
     return id;
   }
 
-  async metadata(fileId: string): Promise<DriveFileMeta> {
+  async metadata(fileId: string, fields: string = FILE_FIELDS): Promise<DriveFileMeta> {
     assertId(fileId);
-    const res = await this.call(() => ({ url: this.url(`/drive/v3/files/${fileId}`, { fields: FILE_FIELDS }), init: { method: 'GET' } }));
+    const res = await this.call(() => ({ url: this.url(`/drive/v3/files/${fileId}`, { fields }), init: { method: 'GET' } }));
     return this.json<DriveFileMeta>(res);
   }
 
@@ -196,10 +224,42 @@ export class DriveClient {
 
   /** The file's bytes as a stream (alt=media), for the backend to pass on to the user. */
   async download(fileId: string): Promise<Readable> {
+    return (await this.media(fileId)).stream;
+  }
+
+  /**
+   * The file's bytes (alt=media), streamed as Google sends them (never buffered here). With a range,
+   * Google answers 206 with only those bytes; a 200 means it sent the whole file instead.
+   */
+  async media(fileId: string, range?: ByteRange | null): Promise<DriveMedia> {
     assertId(fileId);
-    const res = await this.call(() => ({ url: this.url(`/drive/v3/files/${fileId}`, { alt: 'media' }), init: { method: 'GET' } }));
+    if (range && !(Number.isSafeInteger(range.start) && Number.isSafeInteger(range.end) && range.start >= 0 && range.end >= range.start)) throw new DriveError('DRIVE_BAD_REQUEST', 'Invalid byte range.');
+    const headers: Record<string, string> = range ? { Range: `bytes=${range.start}-${range.end}` } : {};
+    const res = await this.call(() => ({ url: this.url(`/drive/v3/files/${fileId}`, { alt: 'media' }), init: { method: 'GET', headers } }));
     if (!res.body) throw new DriveError('DRIVE_INVALID_RESPONSE', 'Google Drive returned no content.');
-    return Readable.fromWeb(res.body as import('node:stream/web').ReadableStream);
+    const length = Number(res.headers.get('content-length'));
+    return { stream: Readable.fromWeb(res.body as import('node:stream/web').ReadableStream), status: res.status === 206 ? 206 : 200, length: Number.isSafeInteger(length) && length >= 0 && res.headers.has('content-length') ? length : null };
+  }
+
+  /** Where the change feed starts now (stored per account; changes() reads from there). */
+  async changesStartToken(): Promise<string> {
+    const res = await this.call(() => ({ url: this.url('/drive/v3/changes/startPageToken', { fields: 'startPageToken' }), init: { method: 'GET' } }));
+    const token = (await this.json<{ startPageToken?: string }>(res)).startPageToken;
+    if (!token || !PAGE_TOKEN.test(token)) throw new DriveError('DRIVE_INVALID_RESPONSE', 'Google Drive did not give a change token.');
+    return token;
+  }
+
+  /**
+   * One page of changes since `pageToken`: only files Insuraa created (drive.file). `next` continues
+   * this read; `newStart` (on the last page) is where the next read starts.
+   */
+  async changes(pageToken: string): Promise<{ changes: DriveChange[]; next: string | null; newStart: string | null }> {
+    if (!PAGE_TOKEN.test(pageToken)) throw new DriveError('DRIVE_BAD_REQUEST', 'Invalid change token.');
+    const res = await this.call(() => ({ url: this.url('/drive/v3/changes', { pageToken, pageSize: '1000', spaces: 'drive', includeRemoved: 'true', fields: CHANGE_FIELDS }), init: { method: 'GET' } }));
+    const b = await this.json<{ changes?: DriveChange[]; nextPageToken?: string; newStartPageToken?: string }>(res);
+    const tok = (t?: string) => (t && PAGE_TOKEN.test(t) ? t : null);
+    const changes = (b.changes ?? []).filter((c) => typeof c?.fileId === 'string' && DRIVE_ID.test(c.fileId));
+    return { changes, next: tok(b.nextPageToken), newStart: tok(b.newStartPageToken) };
   }
 
   /** Moves the file to the Drive trash (recoverable by the owner for 30 days); never deletes for good. */

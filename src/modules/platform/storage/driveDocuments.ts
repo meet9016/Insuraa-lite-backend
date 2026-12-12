@@ -65,7 +65,39 @@ export interface SyncTarget {
   onServer(): Promise<number>;
   /** Copies waiting because the Drive was full are made due now (space is available again). */
   resumeAfterFull(now: Date): Promise<number>;
+  /**
+   * Drive change feed (driveChanges.ts): marks the documents stored as this Drive file as missing
+   * (trashed / deleted / changed: every one whose stored MD5 differs from `md5`), or clears the mark of
+   * those whose stored MD5 equals `md5` (back, unchanged). Returns how many records changed.
+   */
+  markMissing(fileId: string, change: { gone: 'trashed' | 'deleted' } | { md5: string }, now: Date): Promise<{ marked: number; restored: number }>;
+  /** Documents in Drive currently marked missing there. */
+  missing(): Promise<number>;
 }
+
+/**
+ * The updates of markMissing for one location path ('location', 'documents.$[d].location', ...):
+ * `at` is where the location is in the filter (for arrays: the element), `set` where it is updated.
+ */
+const missingUpdates = (filterPath: string, fileId: string, change: { gone: 'trashed' | 'deleted' } | { md5: string }) => {
+  const base = { [`${filterPath}.provider`]: 'google_drive', [`${filterPath}.fileId`]: fileId };
+  if ('gone' in change) return { mark: { ...base, [`${filterPath}.missingReason`]: { $ne: change.gone } }, reason: change.gone, restore: null };
+  return {
+    mark: { ...base, [`${filterPath}.md5`]: { $ne: change.md5 }, [`${filterPath}.missingReason`]: { $ne: 'changed' } },
+    reason: 'changed' as const,
+    restore: { ...base, [`${filterPath}.md5`]: change.md5, [`${filterPath}.missingSince`]: { $exists: true } },
+  };
+};
+const markSet = (setPath: string, reason: string, now: Date) => ({ $set: { [`${setPath}.missingSince`]: now, [`${setPath}.missingReason`]: reason } });
+const markUnset = (setPath: string) => ({ $unset: { [`${setPath}.missingSince`]: 1, [`${setPath}.missingReason`]: 1 } });
+
+/** markMissing for a record with one location (customer files, commission attachments). */
+const markSingle = async (model: Model<any>, path: string, fileId: string, change: { gone: 'trashed' | 'deleted' } | { md5: string }, now: Date) => { // eslint-disable-line @typescript-eslint/no-explicit-any
+  const u = missingUpdates(path, fileId, change);
+  const marked = (await model.updateMany(u.mark, markSet(path, u.reason, now), { timestamps: false })).modifiedCount;
+  const restored = u.restore ? (await model.updateMany(u.restore, markUnset(path), { timestamps: false })).modifiedCount : 0;
+  return { marked, restored };
+};
 
 const prefix = (path: string, fields: SyncFields = {}) => Object.fromEntries(Object.entries(fields).map(([k, v]) => [`${path}.${k}`, v]));
 const dueOr = (path: string, now: Date) => [
@@ -140,6 +172,8 @@ const customerFiles: SyncTarget = {
     const r = await tenantModels().CustomerFile.updateMany({ deletedAt: null, 'driveSync.state': 'pending', 'driveSync.lastError': 'DRIVE_STORAGE_FULL' }, { $set: { 'driveSync.nextAttemptAt': now } }, { timestamps: false });
     return r.modifiedCount;
   },
+  markMissing: (fileId, change, now) => markSingle(tenantModels().CustomerFile, 'location', fileId, change, now),
+  missing: () => tenantModels().CustomerFile.countDocuments({ deletedAt: null, 'location.provider': 'google_drive', 'location.missingSince': { $exists: true } }),
 };
 
 const policyDocuments: SyncTarget = {
@@ -222,6 +256,23 @@ const policyDocuments: SyncTarget = {
     const r = await tenantModels().Policy.updateMany({ documents: { $elemMatch: { 'driveSync.state': 'pending', 'driveSync.lastError': 'DRIVE_STORAGE_FULL' } } }, { $set: { 'documents.$[d].driveSync.nextAttemptAt': now } }, { arrayFilters: [full], timestamps: false });
     return r.modifiedCount;
   },
+  async markMissing(fileId, change, now) {
+    const { Policy } = tenantModels();
+    const u = missingUpdates('location', fileId, change);
+    const elem = (f: Record<string, unknown>) => Object.fromEntries(Object.entries(f).map(([k, v]) => [`d.${k}`, v]));
+    const marked = (await Policy.updateMany({ 'documents.location.fileId': fileId, documents: { $elemMatch: u.mark } }, markSet('documents.$[d].location', u.reason, now), { arrayFilters: [elem(u.mark)], timestamps: false })).modifiedCount;
+    const restored = u.restore ? (await Policy.updateMany({ 'documents.location.fileId': fileId, documents: { $elemMatch: u.restore } }, markUnset('documents.$[d].location'), { arrayFilters: [elem(u.restore)], timestamps: false })).modifiedCount : 0;
+    return { marked, restored };
+  },
+  async missing() {
+    const [row] = await tenantModels().Policy.aggregate<{ n: number }>([
+      { $match: { tenantId: getTenantId(), 'documents.location.missingSince': { $exists: true } } },
+      { $unwind: '$documents' },
+      { $match: { 'documents.location.provider': 'google_drive', 'documents.location.missingSince': { $exists: true } } },
+      { $count: 'n' },
+    ]);
+    return row?.n ?? 0;
+  },
 };
 
 const commissionAttachments: SyncTarget = {
@@ -277,6 +328,8 @@ const commissionAttachments: SyncTarget = {
     const r = await tenantModels().CommissionPayment.updateMany({ 'attachment.driveSync.state': 'pending', 'attachment.driveSync.lastError': 'DRIVE_STORAGE_FULL' }, { $set: { 'attachment.driveSync.nextAttemptAt': now } }, { timestamps: false });
     return r.modifiedCount;
   },
+  markMissing: (fileId, change, now) => markSingle(tenantModels().CommissionPayment, 'attachment.location', fileId, change, now),
+  missing: () => tenantModels().CommissionPayment.countDocuments({ 'attachment.location.provider': 'google_drive', 'attachment.location.missingSince': { $exists: true } }),
 };
 
 export const SYNC_TARGETS: readonly SyncTarget[] = [customerFiles, policyDocuments, commissionAttachments];
@@ -294,13 +347,27 @@ export const queueForDrive = async (kind: DocumentClass, now = new Date()): Prom
   return pendingSync(now);
 };
 
-/** Where a document is, for lists: on the server, in Drive, being copied, or copying failed (kept on the server). */
-export type StorageBadge = 'server' | 'drive' | 'copying' | 'copy_failed';
-export const storageBadge = (record: { location?: { provider?: string } | null; driveSync?: { state?: string } | null }): StorageBadge =>
-  record.location?.provider === 'google_drive' ? 'drive' : record.driveSync?.state === 'failed' ? 'copy_failed' : record.driveSync?.state ? 'copying' : 'server';
+/**
+ * Where a document is, for lists: on the server, in Drive, being copied, copying failed (kept on the
+ * server), or in Drive but trashed / deleted / changed there (Drive change feed).
+ */
+export type StorageBadge = 'server' | 'drive' | 'drive_missing' | 'copying' | 'copy_failed';
+export const storageBadge = (record: { location?: { provider?: string; missingSince?: Date | null } | null; driveSync?: { state?: string } | null }): StorageBadge =>
+  record.location?.provider === 'google_drive'
+    ? record.location.missingSince
+      ? 'drive_missing'
+      : 'drive'
+    : record.driveSync?.state === 'failed'
+      ? 'copy_failed'
+      : record.driveSync?.state
+        ? 'copying'
+        : 'server';
 
-/** Totals over every target (settings page). onServer: still only on the server, to be moved to Drive. */
+/**
+ * Totals over every target (settings page). onServer: still only on the server, to be moved to Drive.
+ * missing: in Drive, but trashed, deleted or changed there (included in inDrive).
+ */
 export const documentTotals = async () => {
-  const all = await Promise.all(SYNC_TARGETS.map(async (t) => ({ ...(await t.counts()), onServer: await t.onServer() })));
-  return all.reduce((a, b) => ({ inDrive: a.inDrive + b.inDrive, waiting: a.waiting + b.waiting, failed: a.failed + b.failed, onServer: a.onServer + b.onServer }), { inDrive: 0, waiting: 0, failed: 0, onServer: 0 });
+  const all = await Promise.all(SYNC_TARGETS.map(async (t) => ({ ...(await t.counts()), onServer: await t.onServer(), missing: await t.missing() })));
+  return all.reduce((a, b) => ({ inDrive: a.inDrive + b.inDrive, waiting: a.waiting + b.waiting, failed: a.failed + b.failed, onServer: a.onServer + b.onServer, missing: a.missing + b.missing }), { inDrive: 0, waiting: 0, failed: 0, onServer: 0, missing: 0 });
 };
