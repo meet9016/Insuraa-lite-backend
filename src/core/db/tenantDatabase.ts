@@ -20,7 +20,7 @@ import { modelsFor, TENANT_MODEL_NAMES } from './tenantModels.js';
  *   2  customer email optional: the unique email index only covers customers with an email
  *      (upgradeTenantDatabase replaces the old index once)
  */
-export const TENANT_SCHEMA_VERSION = 8;
+export const TENANT_SCHEMA_VERSION = 9;
 export const META_COLLECTION = '_system.meta';
 const META_ID = 'tenant';
 
@@ -211,6 +211,18 @@ export const upgradeTenantDatabase = async (conn: Connection, meta: TenantMeta):
       await record(8);
     } catch (error) {
       console.error(`Tenant database upgrade to version 8 failed for tenant ${meta.tenantId}; it is retried on the next connection. ${(error as Error)?.message ?? ''}`);
+    }
+  }
+  // 9: documents found by their Drive file id (Drive change feed), indexes only.
+  if (!done.has(9)) {
+    try {
+      const models = modelsFor(conn);
+      await models.CustomerFile.createIndexes();
+      await models.Policy.createIndexes();
+      await models.CommissionPayment.createIndexes();
+      await record(9);
+    } catch (error) {
+      console.error(`Tenant database upgrade to version 9 failed for tenant ${meta.tenantId}; it is retried on the next connection. ${(error as Error)?.message ?? ''}`);
     }
   }
 };

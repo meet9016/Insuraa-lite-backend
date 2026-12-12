@@ -24,7 +24,7 @@ import { validatedQuery } from '../../../core/http/validatedRequest.js';
 import { validate } from '../../../core/middlewares/validate.middleware.js';
 import { requirePermission } from '../../../core/middlewares/tenantContext.middleware.js';
 import { objectId, objectIdParam } from '../../../core/validation/common.js';
-import { sendFile } from '../../customer/customerFeatures.controller.js';
+import { sendStoredDocument } from '../../platform/storage/documentDelivery.js';
 import * as NoteService from '../customerNotes/customerNote.service.js';
 import { createNoteSchema, updateNoteSchema } from '../customerNotes/customerNote.validation.js';
 import * as FileService from '../customerFiles/customerFile.service.js';
@@ -90,7 +90,8 @@ router.post('/:id/files', canRead, canWrite, validate({ params: objectIdParam })
   }
 }));
 router.get('/:id/files/:fileId/content', canRead, validate({ params: fileParams, query: contentQuery }), asyncHandler(async (req: Request, res: Response) => {
-  sendFile(res, await FileService.open(p(req), p(req, 'fileId')), validatedQuery<z.infer<typeof contentQuery>>(req).disposition);
+  const { content, mimeType, sizeBytes, fileName, etag } = await FileService.open(p(req), p(req, 'fileId'));
+  await sendStoredDocument(req, res, { content, mimeType, sizeBytes, fileName, etag }, { disposition: validatedQuery<z.infer<typeof contentQuery>>(req).disposition });
 }));
 router.delete('/:id/files/:fileId', canRead, canWrite, validate({ params: fileParams }), asyncHandler(async (req: Request, res: Response) => {
   await FileService.remove(p(req), p(req, 'fileId'), actor(req));

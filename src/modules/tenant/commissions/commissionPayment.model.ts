@@ -38,7 +38,7 @@ export interface ICommissionPayment {
   transactionRef?: string | null;
   bankRef?: string | null;
   notes?: string | null;
-  attachment?: { documentId: string; fileName: string; sizeBytes: number; location?: { provider: 'local' | 'google_drive'; accountId?: Types.ObjectId | null; fileId?: string | null; folderId?: string | null; md5?: string | null } | null; driveSync?: DriveSync | null } | null;
+  attachment?: { documentId: string; fileName: string; sizeBytes: number; location?: { provider: 'local' | 'google_drive'; accountId?: Types.ObjectId | null; fileId?: string | null; folderId?: string | null; md5?: string | null; missingSince?: Date | null; missingReason?: 'trashed' | 'deleted' | 'changed' | null } | null; driveSync?: DriveSync | null } | null;
   state: (typeof RECORD_STATES)[number];
   reversedAt?: Date | null;
   reversedBy?: Types.ObjectId | null;
@@ -104,6 +104,8 @@ commissionPaymentSchema.index({ tenantId: 1, idempotencyKey: 1 }, { unique: true
 commissionPaymentSchema.index({ tenantId: 1, direction: 1, paymentDate: -1 });
 commissionPaymentSchema.index({ tenantId: 1, agentId: 1, paymentDate: -1 });
 // Google Drive copy job: payment proofs waiting for a copy.
+// The Drive change feed finds a document by its Drive file id (platform/storage/driveChanges.ts).
+commissionPaymentSchema.index({ tenantId: 1, 'attachment.location.fileId': 1 }, { partialFilterExpression: { 'attachment.location.fileId': { $type: 'string' } } });
 commissionPaymentSchema.index({ tenantId: 1, 'attachment.driveSync.state': 1 }, { partialFilterExpression: { 'attachment.driveSync.state': { $exists: true } } });
 
 export const commissionAllocationSchema = new Schema<ICommissionAllocation>(

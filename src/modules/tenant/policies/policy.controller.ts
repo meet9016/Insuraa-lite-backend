@@ -9,20 +9,14 @@ import { validatedQuery } from '../../../core/http/validatedRequest.js';
 import * as PolicyService from './policy.service.js';
 import { ListPoliciesQuery, PolicyFilters } from './policy.validation.js';
 import { indiaDay, sendCsv } from '../../../core/http/csv.js';
+import { documentEtag, sendStoredDocument } from '../../platform/storage/documentDelivery.js';
 
 const actor = (req: Request) => new Types.ObjectId(req.auth!.sub);
 
+/** The PDF (private, never cached by the browser; ETag / Range: documentDelivery.ts). */
 export const document = async (req: Request, res: Response): Promise<void> => {
-  const { doc, stream } = await PolicyService.document(String(req.params.id), String(req.params.documentId));
-  const name = doc.fileName.replace(/[^\w.\- ]+/g, '_');
-  res.setHeader('Content-Type', 'application/pdf');
-  res.setHeader('Content-Disposition', `inline; filename="${name}"`);
-  res.setHeader('Cache-Control', 'private, no-store');
-  res.setHeader('X-Content-Type-Options', 'nosniff');
-  // Opened directly in a browser tab, the PDF runs in a sandbox (no scripts, no same-origin access).
-  res.setHeader('Content-Security-Policy', "sandbox; default-src 'none'");
-  stream.on('error', () => res.destroy());
-  stream.pipe(res);
+  const { doc, content } = await PolicyService.document(String(req.params.id), String(req.params.documentId));
+  await sendStoredDocument(req, res, { content, fileName: doc.fileName, mimeType: 'application/pdf', sizeBytes: doc.sizeBytes, etag: documentEtag('policy', doc.documentId, doc.sha256, doc.sizeBytes) });
 };
 
 export const create = async (req: Request, res: Response): Promise<void> => {

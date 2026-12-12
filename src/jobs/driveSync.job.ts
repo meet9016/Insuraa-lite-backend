@@ -18,6 +18,10 @@
  * or access revoked stop the agency's copies and tell its admins (settings page, audit) - documents
  * wait on the server, Insuraa never switches to another Google account; after MAX_ATTEMPTS a
  * document is marked failed (kept on the server) until an admin asks to try again.
+ *
+ * Each run also reads, every few minutes per account, the Drive change feed (driveChanges.ts):
+ * documents trashed, deleted or changed in Drive are marked, and their cached copies dropped. A
+ * failure there never stops the copies.
  */
 import { Readable } from 'node:stream';
 import crypto from 'node:crypto';
@@ -29,6 +33,7 @@ import { DriveError } from '../modules/platform/storage/googleDrive/driveErrors.
 import { IStorageAccount } from '../modules/platform/storage/googleDrive/storageSchemas.js';
 import { accountRef, driveCallsAllowed, driveProvider } from '../modules/platform/storage/driveRuntime.js';
 import { SyncItem, SyncTarget, SYNC_TARGETS } from '../modules/platform/storage/driveDocuments.js';
+import { changesDue, pollDriveChanges } from '../modules/platform/storage/driveChanges.js';
 import { audit, markNeedsReconnect, recordAccountError, refreshQuota } from '../modules/platform/storage/storageAccount.service.js';
 import { StorageAccount } from '../modules/platform/storage/storageModels.js';
 import { env } from '../config/env.js';
@@ -199,6 +204,7 @@ export const runDriveSync = async (now = new Date()) => {
       if (!account.quota?.checkedAt || now.getTime() - account.quota.checkedAt.getTime() > 3600_000) {
         await inAgency(tenant, () => refreshQuota(account)).catch(() => undefined);
       }
+      if (changesDue(account, now)) await inAgency(tenant, () => pollDriveChanges(account, now)).catch(() => undefined);
     } catch (error) {
       console.warn(`🗂️ Drive copy skipped for ${tenant._id}: ${(error as Error).message}`);
     }

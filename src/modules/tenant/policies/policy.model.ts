@@ -64,7 +64,7 @@ export interface PolicyDocument {
   uploadedAt: Date;
   uploadedBy: Types.ObjectId;
   /** Absent = the server's document store; google_drive = the agency's Google Drive (platform/storage). */
-  location?: { provider: 'local' | 'google_drive'; accountId?: Types.ObjectId | null; fileId?: string | null; folderId?: string | null; md5?: string | null } | null;
+  location?: { provider: 'local' | 'google_drive'; accountId?: Types.ObjectId | null; fileId?: string | null; folderId?: string | null; md5?: string | null; missingSince?: Date | null; missingReason?: 'trashed' | 'deleted' | 'changed' | null } | null;
   driveSync?: DriveSync | null;
 }
 export type PolicyStatus = (typeof POLICY_STATUSES)[number];
@@ -247,6 +247,8 @@ policySchema.index({ tenantId: 1, insuranceCompanyId: 1 });
 // An agent's own policies (their list, counts and the policy scope of follow-ups and commissions).
 policySchema.index({ tenantId: 1, agentId: 1, createdAt: -1 });
 // Google Drive copy job: policies with a document waiting for a copy.
+// The Drive change feed finds a document by its Drive file id (platform/storage/driveChanges.ts).
+policySchema.index({ tenantId: 1, 'documents.location.fileId': 1 }, { partialFilterExpression: { 'documents.location.fileId': { $type: 'string' } } });
 policySchema.index({ tenantId: 1, 'documents.driveSync.state': 1 }, { partialFilterExpression: { 'documents.driveSync.state': { $exists: true } } });
 policySchema.index({ tenantId: 1, familyGroupId: 1 }, { partialFilterExpression: { familyGroupId: { $type: 'objectId' } } });
 // One policy per AI extraction: a double click or a retried request can't create a second one.

@@ -205,12 +205,24 @@ export interface TokenSource {
 
 export class RefreshingTokenSource implements TokenSource {
   private cached: { value: string; until: number } | null = null;
+  /** The refresh in progress: requests arriving meanwhile share it (one call to Google, not one each). */
+  private refreshing: Promise<string> | null = null;
   constructor(private readonly deps: HttpDeps & { loadRefreshToken: () => Promise<string>; now?: () => number }) {}
   async get(force = false): Promise<string> {
     const now = this.deps.now?.() ?? Date.now();
     if (!force && this.cached && this.cached.until > now) return this.cached.value;
-    const t = await refreshAccessToken(this.deps, await this.deps.loadRefreshToken());
-    this.cached = { value: t.accessToken, until: now + Math.max(0, t.expiresInSec - 60) * 1000 };
-    return t.accessToken;
+    // A forced refresh (after a 401) also joins one already running: that token is newer than the one refused.
+    if (this.refreshing) return this.refreshing;
+    const run = (async () => {
+      const t = await refreshAccessToken(this.deps, await this.deps.loadRefreshToken());
+      this.cached = { value: t.accessToken, until: now + Math.max(0, t.expiresInSec - 60) * 1000 };
+      return t.accessToken;
+    })();
+    this.refreshing = run;
+    try {
+      return await run;
+    } finally {
+      if (this.refreshing === run) this.refreshing = null;
+    }
   }
 }

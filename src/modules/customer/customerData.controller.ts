@@ -3,6 +3,7 @@ import { Request, Response } from 'express';
 import { ApiResponse } from '../../core/http/apiResponse.js';
 import { validatedQuery } from '../../core/http/validatedRequest.js';
 import * as CustomerDataService from './customerData.service.js';
+import { documentEtag, sendStoredDocument } from '../platform/storage/documentDelivery.js';
 import { DocumentQuery, ListClaimsQuery, ListPoliciesQuery } from './customerData.validation.js';
 
 export const dashboard = async (_req: Request, res: Response): Promise<void> => {
@@ -18,19 +19,11 @@ export const getPolicy = async (req: Request, res: Response): Promise<void> => {
   ApiResponse.success(res, 'Policy', await CustomerDataService.getPolicy(String(req.params.id)));
 };
 
-/** Streams a policy PDF; never cached, never sniffed, sandboxed if opened in a browser. */
+/** Streams a policy PDF; never cached, never sniffed, sandboxed if opened in a browser (documentDelivery.ts). */
 export const policyDocument = async (req: Request, res: Response): Promise<void> => {
   const { disposition } = validatedQuery<DocumentQuery>(req);
-  const { doc, stream } = await CustomerDataService.openPolicyDocument(String(req.params.id), String(req.params.documentId));
-  const ascii = doc.fileName.replace(/[^\w.\- ]+/g, '_');
-  res.setHeader('Content-Type', 'application/pdf');
-  res.setHeader('Content-Length', String(doc.sizeBytes));
-  res.setHeader('Content-Disposition', `${disposition}; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(doc.fileName)}`);
-  res.setHeader('Cache-Control', 'private, no-store');
-  res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('Content-Security-Policy', "sandbox; default-src 'none'");
-  stream.on('error', () => res.destroy());
-  stream.pipe(res);
+  const { doc, content } = await CustomerDataService.openPolicyDocument(String(req.params.id), String(req.params.documentId));
+  await sendStoredDocument(req, res, { content, fileName: doc.fileName, mimeType: 'application/pdf', sizeBytes: doc.sizeBytes, etag: documentEtag('policy', doc.documentId, doc.sha256, doc.sizeBytes) }, { disposition });
 };
 
 export const renewals = async (_req: Request, res: Response): Promise<void> => {

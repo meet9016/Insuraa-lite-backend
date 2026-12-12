@@ -667,3 +667,162 @@ test('audit: Drive events recorded with ids only, never tokens, codes or Drive i
   for (const a of ['storage.account_connect_started', 'storage.account_connected', 'storage.account_connect_refused', 'storage.account_disconnected', 'storage.account_revoked', 'document.stored_in_drive', 'document.trashed_in_drive', 'document.download_failed']) assert.ok(actions.has(a), a);
   assert.ok(!JSON.stringify(logs).match(SECRET));
 });
+
+// ---------------------------------------------------------------- fast delivery (documentDelivery.ts, documentCache.ts, driveChanges.ts)
+
+/** A request with extra headers (validators, ranges, HEAD). */
+const raw = async (method: string, p: string, token: string, headers: Record<string, string> = {}) => {
+  const tid = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString()).tid;
+  const r = await fetch(base + p, { method, headers: { Authorization: `Bearer ${token}`, 'X-Tenant-Id': tid, ...headers } });
+  return { status: r.status, headers: r.headers, bytes: Buffer.from(await r.arrayBuffer()) };
+};
+const mediaCalls = () => google.requests.filter((q) => q.query.alt === 'media').length;
+const driveCalls = () => google.requests.filter((q) => q.path.startsWith('/drive/')).length;
+
+test('delivery: ETag and 304 without reading Drive; Range 206 / 416; HEAD; same tag on the server and in Drive', async () => {
+  const bytes = await pdf('delivery checks');
+  const f = await upload(A.token, ids.aCustomer, bytes, { name: 'Delivery', category: 'Other' });
+  const url = `/v1/app/customers/${ids.aCustomer}/files/${f._id}/content`;
+  const onServer = await raw('GET', url, A.token);
+  const tag = onServer.headers.get('etag')!;
+  assert.match(tag, /^"[A-Za-z0-9_-]{32}"$/);
+  assert.equal(onServer.headers.get('accept-ranges'), 'bytes');
+  assert.equal(onServer.headers.get('cache-control'), 'private, no-store', 'never kept by a shared or disk cache');
+  assert.equal(onServer.headers.get('content-length'), String(bytes.length));
+  assert.equal((await raw('GET', url, A.token, { 'If-None-Match': tag })).status, 304);
+  assert.equal((await syncNow(A)).copied >= 1, true);
+  assert.equal((await rowOfA(f._id)).location.provider, 'google_drive');
+
+  const before = driveCalls();
+  const notModified = await raw('GET', url, A.token, { 'If-None-Match': tag });
+  assert.equal(notModified.status, 304, 'same bytes, same tag after the move to Drive');
+  assert.equal(notModified.bytes.length, 0);
+  assert.equal(driveCalls(), before, 'a 304 reads nothing from Google');
+
+  const part = await raw('GET', url, A.token, { Range: 'bytes=0-9' });
+  assert.equal(part.status, 206);
+  assert.equal(part.headers.get('content-range'), `bytes 0-9/${bytes.length}`);
+  assert.deepEqual(part.bytes, bytes.subarray(0, 10));
+  const tail = await raw('GET', url, A.token, { Range: 'bytes=-5' });
+  assert.deepEqual(tail.bytes, bytes.subarray(bytes.length - 5));
+  const stale = await raw('GET', url, A.token, { Range: 'bytes=0-9', 'If-Range': '"not-the-tag"' });
+  assert.equal(stale.status, 200, 'If-Range not matching: the whole document');
+  assert.deepEqual(stale.bytes, bytes);
+  const outside = await raw('GET', url, A.token, { Range: `bytes=${bytes.length}-` });
+  assert.equal(outside.status, 416);
+  assert.equal(outside.headers.get('content-range'), `bytes */${bytes.length}`);
+  const head = await raw('HEAD', url, A.token);
+  assert.equal(head.status, 200);
+  assert.equal(head.headers.get('etag'), tag);
+
+  // Another agency gets nothing, not even "not modified", with the right tag.
+  assert.equal((await raw('GET', url, B.token, { 'If-None-Match': tag })).status, 404);
+
+  // Policy PDFs and commission proofs answer the same way.
+  const policy = await inTenant(A.tenant._id, () => m.legacyModels().Policy.findById(ids.aPolicy).lean());
+  const pdoc = policy!.documents!.find((d: any) => d.location?.provider === 'google_drive')!;
+  const purl = `/v1/app/policies/${ids.aPolicy}/documents/${pdoc.documentId}`;
+  const p1 = await raw('GET', purl, A.token);
+  assert.equal(p1.status, 200);
+  assert.equal((await raw('GET', purl, A.token, { 'If-None-Match': p1.headers.get('etag')! })).status, 304);
+  assert.equal((await raw('GET', purl, A.token, { Range: 'bytes=0-4' })).bytes.toString(), '%PDF-');
+});
+
+test('delivery: a Drive document opened again is served from memory; not when the account is not connected', async () => {
+  const bytes = await pdf('cached twice');
+  const f = await upload(A.token, ids.aCustomer, bytes, { name: 'Cached', category: 'Other' });
+  await syncNow(A);
+  const url = `/v1/app/customers/${ids.aCustomer}/files/${f._id}/content`;
+  const m0 = mediaCalls();
+  assert.deepEqual((await raw('GET', url, A.token)).bytes, bytes);
+  assert.equal(mediaCalls(), m0 + 1);
+  const all = await Promise.all(Array.from({ length: 5 }, () => raw('GET', url, A.token)));
+  for (const r of all) assert.deepEqual(r.bytes, bytes);
+  assert.equal(mediaCalls(), m0 + 1, 'opened again (5 at once): no new download');
+
+  const account = (await m.storage.StorageAccount.findOne({ tenantId: A.tenant._id, active: true }).lean())!;
+  await m.storage.StorageAccount.updateOne({ _id: account._id }, { $set: { status: 'needs_reconnect' } });
+  try {
+    const r = await raw('GET', url, A.token);
+    assert.equal(r.status, 409, 'kept in memory, but the account must be connected to open it');
+  } finally {
+    await m.storage.StorageAccount.updateOne({ _id: account._id }, { $set: { status: 'connected' } });
+  }
+  // Disconnect / revoke forget the account's kept documents (forgetAccessTokens).
+  m.runtime.forgetAccessTokens(A.tenant._id.toString(), account._id.toString());
+  assert.equal(m.runtime.driveCaches().content.stats().entries, 0, 'only agency A has an account here: nothing kept');
+  assert.deepEqual((await raw('GET', url, A.token)).bytes, bytes);
+  assert.equal(mediaCalls(), m0 + 2, 'read from Google again after the account was forgotten');
+});
+
+test('change feed: documents trashed, deleted or changed in Drive are marked; restored ones unmarked; the rest untouched', async () => {
+  const { pollDriveChanges, changesDue } = await import('../../src/modules/platform/storage/driveChanges.js');
+  const accountNow = async () => (await m.storage.StorageAccount.findOne({ tenantId: A.tenant._id, active: true }).lean())!;
+  const poll = async () => inTenant(A.tenant._id, async () => pollDriveChanges((await accountNow()) as any, new Date()));
+  await m.storage.StorageAccount.updateOne({ _id: (await accountNow())._id }, { $set: { changes: null } });
+  assert.equal(changesDue(await accountNow(), new Date()), true);
+  const started = await poll();
+  assert.equal(started.started, true, 'the first run only records the position');
+  assert.match((await accountNow()).changes!.token!, /^[A-Za-z0-9_-]+$/);
+  assert.equal(changesDue(await accountNow(), new Date()), false, 'not again within the interval');
+
+  const make = async (name: string) => {
+    const b = await pdf(name);
+    const f = await upload(A.token, ids.aCustomer, b, { name, category: 'Other' });
+    await syncNow(A);
+    return { f, b, fileId: (await rowOfA(f._id)).location.fileId as string };
+  };
+  const trashed = await make('Trashed outside');
+  const deleted = await make('Deleted outside');
+  const changed = await make('Changed outside');
+  const untouched = await make('Untouched');
+  const own = await poll();
+  assert.equal(own.error, null);
+  assert.equal(own.marked, 0, 'Insuraa’s own uploads: same checksum, nothing marked');
+  assert.ok(own.changes >= 4);
+
+  const url = (id: string) => `/v1/app/customers/${ids.aCustomer}/files/${id}/content`;
+  assert.equal((await raw('GET', url(trashed.f._id), A.token)).status, 200, 'opened (and kept) before the trash');
+  google.trashExternally(trashed.fileId);
+  google.deleteExternally(deleted.fileId);
+  google.changeContentExternally(changed.fileId, await pdf('someone else’s version'));
+  const policy = await inTenant(A.tenant._id, () => m.legacyModels().Policy.findById(ids.aPolicy).lean());
+  const pdoc = policy!.documents!.find((d: any) => d.location?.provider === 'google_drive')!;
+  google.trashExternally(pdoc.location!.fileId!);
+  const r = await poll();
+  assert.equal(r.error, null);
+  assert.equal(r.marked, 4, JSON.stringify(r));
+
+  const list = await files(A.token, ids.aCustomer);
+  const badge = (id: string) => list.find((x) => x._id === id)!.storage;
+  assert.equal(badge(trashed.f._id), 'drive_missing');
+  assert.equal(badge(deleted.f._id), 'drive_missing');
+  assert.equal(badge(changed.f._id), 'drive_missing');
+  assert.equal(badge(untouched.f._id), 'drive');
+  assert.equal((await rowOfA(trashed.f._id)).location.missingReason, 'trashed');
+  assert.equal((await rowOfA(deleted.f._id)).location.missingReason, 'deleted');
+  assert.equal((await rowOfA(changed.f._id)).location.missingReason, 'changed');
+  const pAfter = await inTenant(A.tenant._id, () => m.legacyModels().Policy.findById(ids.aPolicy).lean());
+  const pMarked = pAfter!.documents!.find((d: any) => d.documentId === pdoc.documentId)!;
+  assert.equal(pMarked.location!.missingReason, 'trashed', 'policy PDFs too');
+  assert.ok(pAfter!.documents!.filter((d: any) => d.documentId !== pdoc.documentId).every((d: any) => !d.location?.missingSince), 'other PDFs of the policy untouched');
+  assert.equal((await call('GET', '/v1/app/storage/google-drive', { token: A.token })).json.data.documents.missing, 4);
+  assert.equal((await raw('GET', url(trashed.f._id), A.token)).status, 404, 'the kept copy was dropped: the trash is seen at once');
+  assert.equal((await raw('GET', url(untouched.f._id), A.token)).status, 200);
+
+  google.untrashExternally(trashed.fileId);
+  google.untrashExternally(pdoc.location!.fileId!);
+  const back = await poll();
+  assert.equal(back.restored, 2);
+  assert.equal((await files(A.token, ids.aCustomer)).find((x) => x._id === trashed.f._id)!.storage, 'drive');
+  assert.deepEqual((await raw('GET', url(trashed.f._id), A.token)).bytes, trashed.b);
+  assert.equal((await call('GET', '/v1/app/storage/google-drive', { token: A.token })).json.data.documents.missing, 2);
+
+  // A position Google refuses: forgotten, and the next run starts again from now.
+  await m.storage.StorageAccount.updateOne({ _id: (await accountNow())._id }, { $set: { 'changes.token': '999999' } });
+  const bad = await poll();
+  assert.ok(bad.error);
+  assert.equal((await accountNow()).changes!.token, null);
+  assert.equal((await poll()).started, true);
+  assert.ok(!JSON.stringify(await m.AuditLog.find({}).lean()).match(SECRET));
+});

@@ -42,7 +42,7 @@ import { ensureCodes } from '../codes/codes.js';
 import { agentRefs, findAgentEntry } from '../agents/agent.directory.js';
 import * as AuditService from '../../platform/audit/audit.service.js';
 import { queueForDrive } from '../../platform/storage/driveDocuments.js';
-import { openStored, removeStored } from '../../platform/storage/documentStorage.js';
+import { prepareStored, removeStored } from '../../platform/storage/documentStorage.js';
 
 /**
  * Status changes a user can make: only activating a draft. Expired is worked out from the end date
@@ -238,7 +238,7 @@ export const create = async (input: CreatePolicyInput, userId: Types.ObjectId) =
   return present(created.toJSON() as IPolicy);
 };
 
-/** A document attached to a policy of this company, as a stream (or 404). */
+/** A document attached to a policy of this company, ready to be read (or 404). Nothing is read yet. */
 export const document = async (id: string, documentId: string) => {
   assertId(id);
   const { Policy } = tenantModels();
@@ -246,9 +246,8 @@ export const document = async (id: string, documentId: string) => {
   const doc = policy?.documents?.find((d) => d.documentId === documentId);
   const tenantId = getContext()?.tenantId;
   if (!policy || !doc || !tenantId) throw ApiError.notFound('Document not found');
-  const stream = await openStored(doc, doc.documentId, () => getDocumentStore().open(tenantId.toString(), doc.documentId));
-  if (!stream) throw ApiError.notFound('Document file not found');
-  return { doc, stream };
+  const content = await prepareStored(doc, doc.documentId, (range) => getDocumentStore().open(tenantId.toString(), doc.documentId, range));
+  return { doc, content };
 };
 
 const DAY_MS = 86_400_000;

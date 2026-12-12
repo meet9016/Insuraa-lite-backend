@@ -35,7 +35,7 @@ export interface ICustomerFile {
   deletedAt?: Date | null;
   purgeAfter?: Date | null;
   purgedAt?: Date | null;
-  location?: { provider: 'local' | 'google_drive'; accountId?: Types.ObjectId | null; fileId?: string | null; folderId?: string | null; md5?: string | null } | null;
+  location?: { provider: 'local' | 'google_drive'; accountId?: Types.ObjectId | null; fileId?: string | null; folderId?: string | null; md5?: string | null; missingSince?: Date | null; missingReason?: 'trashed' | 'deleted' | 'changed' | null } | null;
   driveSync?: DriveSync | null;
   createdAt: Date;
   updatedAt: Date;
@@ -68,5 +68,7 @@ export const customerFileSchema = new Schema<ICustomerFile>(
 customerFileSchema.plugin(tenantScopePlugin);
 customerFileSchema.index({ tenantId: 1, customerId: 1, deletedAt: 1, createdAt: -1 });
 customerFileSchema.index({ tenantId: 1, policyId: 1, deletedAt: 1 });
+// The Drive change feed finds a document by its Drive file id (platform/storage/driveChanges.ts).
+customerFileSchema.index({ tenantId: 1, 'location.fileId': 1 }, { partialFilterExpression: { 'location.fileId': { $type: 'string' } } });
 // Google Drive copy job (driveDocuments.ts due): only documents waiting for a copy are in this index.
 customerFileSchema.index({ tenantId: 1, 'driveSync.state': 1, 'driveSync.nextAttemptAt': 1 }, { partialFilterExpression: { 'driveSync.state': { $exists: true } } });
