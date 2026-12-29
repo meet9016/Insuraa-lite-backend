@@ -247,6 +247,9 @@ const envSchema = z.object({
   // it is asked again (seconds). A file trashed in Drive can still be opened for at most this long.
   DRIVE_VERIFY_TTL_SECONDS: int('300', 3600),
   EXTRACTION_NODE_ID: z.string().regex(/^[A-Za-z0-9._-]{1,64}$/, { message: 'may only use letters, digits, . _ - (max 64)' }).optional(),
+  // Mini payment service (Razorpay) integration for the Super Admin payments list.
+  PAYMENT_API_URL: z.string().url({ message: 'must be a URL' }).optional(),
+  PAYMENT_INTERNAL_KEY: z.string().trim().min(1).optional(),
 });
 
 type RawEnv = z.infer<typeof envSchema>;
